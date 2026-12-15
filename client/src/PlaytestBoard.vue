@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { io } from "socket.io-client";
 import { getPlayerDeck, getPlayerDecks, getPlayers, getRecentPlayers } from "./api";
 
@@ -15,6 +15,9 @@ const multiplayerMode = ref(false);
 const multiplayerSocket = ref(null);
 const multiplayerRoom = ref(null);
 const liveDialog = ref(null);
+const libraryActionDialog = ref(null);
+const pendingLibraryAction = ref(null);
+const isLibraryActionBusy = ref(false);
 const liveInviteCode = ref("");
 const liveRoomCode = ref("");
 const liveDeckId = ref("");
@@ -108,6 +111,10 @@ const localDeck = ref(props.deck);
 const selectedLocalDeckId = ref(props.deck.id || "");
 const life = ref(20);
 const opponentLife = ref(null);
+const openingHandDrawn = ref(false);
+const mulliganCount = ref(0);
+const openingHandKept = ref(false);
+const openingHandActionBusy = ref(false);
 const draggedCardId = ref(null);
 const groupSelection = ref(null);
 const focusedCard = ref(null);
@@ -157,6 +164,22 @@ const selectedGroupCard = computed(() => cardsInZones.value.find((card) => card.
 const liveOwnPlayer = computed(() => multiplayerRoom.value?.players.find((player) => player.isSelf));
 const liveOpponent = computed(() => multiplayerRoom.value?.players.find((player) => !player.isSelf));
 const isLiveGame = computed(() => multiplayerMode.value && Boolean(multiplayerRoom.value?.game));
+const hasDrawnOpeningHand = computed(() => isLiveGame.value
+  ? Boolean(liveOwnPlayer.value?.openingHandDrawn)
+  : openingHandDrawn.value);
+const hasKeptOpeningHand = computed(() => isLiveGame.value
+  ? Boolean(liveOwnPlayer.value?.openingHandKept)
+  : openingHandKept.value);
+const openingHandMulliganCount = computed(() => isLiveGame.value
+  ? liveOwnPlayer.value?.mulliganCount || 0
+  : mulliganCount.value);
+const openingHandButtonLabel = computed(() => hasDrawnOpeningHand.value
+  ? `Draw ${Math.max(1, 6 - openingHandMulliganCount.value)}`
+  : "Draw 7");
+const openingHandButtonDisabled = computed(() => hasKeptOpeningHand.value ||
+  (hasDrawnOpeningHand.value
+    ? openingHandMulliganCount.value >= 6
+    : !library.value.length));
 const liveSessionKey = `manabench-live-room:${props.localPlayer?.id || "guest"}`;
 
 onMounted(() => {
@@ -197,6 +220,9 @@ async function selectLocalDeck(deckId) {
   selectedLocalDeckId.value = deckId;
   localDeck.value = null;
   library.value = [];
+  openingHandDrawn.value = false;
+  mulliganCount.value = 0;
+  openingHandKept.value = false;
   removePlayerCards("local");
   isLoadingLocalDeck.value = false;
   opponentError.value = "";
@@ -259,7 +285,10 @@ function backupSoloGame() {
     selectedOpponentId: selectedOpponentId.value,
     selectedOpponentDeckId: selectedOpponentDeckId.value,
     life: life.value,
-    format: format.value
+    format: format.value,
+    openingHandDrawn: openingHandDrawn.value,
+    mulliganCount: mulliganCount.value,
+    openingHandKept: openingHandKept.value
   }));
 }
 
@@ -275,6 +304,9 @@ function restoreSoloGame() {
   selectedOpponentDeckId.value = soloGameBackup.selectedOpponentDeckId;
   life.value = soloGameBackup.life;
   format.value = soloGameBackup.format;
+  openingHandDrawn.value = soloGameBackup.openingHandDrawn;
+  mulliganCount.value = soloGameBackup.mulliganCount;
+  openingHandKept.value = soloGameBackup.openingHandKept;
   soloGameBackup = null;
 }
 
@@ -512,12 +544,80 @@ function exitPlaytest() {
 }
 
 async function submitLiveAction(action) {
-  if (!isLiveGame.value || !liveRoomCode.value) return;
+  if (!isLiveGame.value || !liveRoomCode.value) return false;
   try {
     await emitLive("game:action", { code: liveRoomCode.value, action });
+    return true;
   } catch (caught) {
     opponentError.value = caught.message;
+    return false;
   }
+}
+
+async function beginLibraryAction(method) {
+  if (isLibraryActionBusy.value) return;
+  isLibraryActionBusy.value = true;
+  try {
+    let card;
+    if (isLiveGame.value) {
+      const response = await emitLive("game:look", { code: liveRoomCode.value, action: method });
+      card = response.card;
+    } else {
+      card = library.value.at(-1);
+    }
+    if (!card) return;
+    pendingLibraryAction.value = { method, card };
+    await nextTick();
+    libraryActionDialog.value?.showModal();
+  } catch (caught) {
+    opponentError.value = caught.message;
+  } finally {
+    isLibraryActionBusy.value = false;
+  }
+}
+
+async function resolveLibraryAction(destination) {
+  const pendingAction = pendingLibraryAction.value;
+  if (!pendingAction || isLibraryActionBusy.value) return;
+  isLibraryActionBusy.value = true;
+  try {
+    if (isLiveGame.value) {
+      const succeeded = await submitLiveAction({
+        type: "library-look",
+        method: pendingAction.method,
+        gameId: pendingAction.card.gameId,
+        destination
+      });
+      if (!succeeded) return;
+    } else if (library.value.at(-1)?.gameId === pendingAction.card.gameId) {
+      if (destination === "bottom") {
+        library.value.pop();
+        library.value.unshift(pendingAction.card);
+      } else if (destination === "graveyard") {
+        library.value.pop();
+        pendingAction.card.zone = "graveyard";
+        cardsInZones.value.push(pendingAction.card);
+      }
+    }
+    pendingLibraryAction.value = null;
+    libraryActionDialog.value?.close();
+  } finally {
+    isLibraryActionBusy.value = false;
+  }
+}
+
+function cancelLibraryAction() {
+  if (isLibraryActionBusy.value) return;
+  pendingLibraryAction.value = null;
+  libraryActionDialog.value?.close();
+}
+
+function closeCardActionMenu(event) {
+  const details = event.currentTarget.closest("details");
+  if (!details) return;
+  if (event.type === "click" &&
+    (event.target.closest?.("summary") || !event.target.closest?.("button"))) return;
+  details.open = false;
 }
 
 onBeforeUnmount(() => {
@@ -651,14 +751,50 @@ function drawCard(destination = "hand", source = library) {
   }
 }
 
-function drawStartingHand() {
+async function drawStartingHand() {
+  if (openingHandButtonDisabled.value || openingHandActionBusy.value) return;
   if (isLiveGame.value) {
-    submitLiveAction({ type: "draw", count: 7 });
+    openingHandActionBusy.value = true;
+    try {
+      await submitLiveAction({ type: "opening-hand" });
+    } finally {
+      openingHandActionBusy.value = false;
+    }
     return;
   }
-  for (let count = 0; count < 7 && library.value.length; count += 1) {
+  let drawCount = 7;
+  if (openingHandDrawn.value) {
+    if (mulliganCount.value >= 6) return;
+    const hand = cardsInZones.value.filter((card) => card.owner === "local" && card.zone === "hand");
+    for (const card of hand) {
+      card.groupId = null;
+      card.groupOrder = null;
+      delete card.zone;
+      library.value.push(card);
+    }
+    shuffleCards(library.value);
+    mulliganCount.value += 1;
+    drawCount = Math.max(1, 7 - mulliganCount.value);
+  } else {
+    openingHandDrawn.value = true;
+  }
+  for (let count = 0; count < drawCount && library.value.length; count += 1) {
     drawCard();
   }
+}
+
+async function keepStartingHand() {
+  if (!hasDrawnOpeningHand.value || hasKeptOpeningHand.value || openingHandActionBusy.value) return;
+  if (isLiveGame.value) {
+    openingHandActionBusy.value = true;
+    try {
+      await submitLiveAction({ type: "keep-hand" });
+    } finally {
+      openingHandActionBusy.value = false;
+    }
+    return;
+  }
+  openingHandKept.value = true;
 }
 
 function millCard() {
@@ -1087,7 +1223,7 @@ function changeFormat(nextFormat) {
                   >
                     {{ card.faceDown ? "↑" : "↓" }}
                   </button>
-                  <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools">
+                  <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
                     <button class="tap-button" type="button" @click="toggleTapped(card)">
                       {{ card.tapped ? "Untap" : "Tap" }}
@@ -1109,17 +1245,17 @@ function changeFormat(nextFormat) {
                       v-if="!card.faceDown && card.faces?.length > 1"
                       :id="`face-${card.gameId}`"
                       :value="card.faceIndex || 0"
-                      @change="changeFace(card, Number($event.target.value))"
+                      @change="changeFace(card, Number($event.target.value)); closeCardActionMenu($event)"
                     >
                       <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                     </select>
                     <label :for="`move-${card.gameId}`">Move to</label>
-                    <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
+                    <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
                       <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
                         {{ destination.label }}
                       </option>
                     </select>
-                    <form class="counter-form" @submit.prevent="addCounter(card)">
+                    <form class="counter-form" @submit.prevent="addCounter(card); closeCardActionMenu($event)">
                       <label :for="`counter-${card.gameId}`">Add a counter</label>
                       <div>
                         <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
@@ -1185,8 +1321,18 @@ function changeFormat(nextFormat) {
             <div class="library-stack" aria-hidden="true"><span>✳</span></div>
             <div class="library-actions">
               <button type="button" :disabled="!library.length" @click="drawCard()">Draw</button>
-              <button type="button" :disabled="!library.length" @click="drawStartingHand()">Draw 7</button>
+              <button type="button" :disabled="openingHandButtonDisabled || openingHandActionBusy" @click="drawStartingHand()">{{ openingHandButtonLabel }}</button>
+              <button
+                v-if="hasDrawnOpeningHand"
+                type="button"
+                :disabled="hasKeptOpeningHand || openingHandActionBusy"
+                @click="keepStartingHand"
+              >
+                {{ hasKeptOpeningHand ? "Hand kept" : "Keep hand" }}
+              </button>
               <button type="button" :disabled="!library.length" @click="millCard()">Mill</button>
+              <button type="button" :disabled="!library.length || isLibraryActionBusy" @click="beginLibraryAction('scry')">Scry 1</button>
+              <button type="button" :disabled="!library.length || isLibraryActionBusy" @click="beginLibraryAction('surveil')">Surveil 1</button>
               <button type="button" :disabled="library.length < 2" @click="shuffleLibrary()">Shuffle</button>
             </div>
           </div>
@@ -1250,7 +1396,7 @@ function changeFormat(nextFormat) {
                 >
                   {{ card.faceDown ? "↑" : "↓" }}
                 </button>
-                <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools">
+                <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
                   <button class="tap-button" type="button" @click="toggleTapped(card)">
                     {{ card.tapped ? "Untap" : "Tap" }}
@@ -1272,17 +1418,17 @@ function changeFormat(nextFormat) {
                     v-if="!card.faceDown && card.faces?.length > 1"
                     :id="`face-${card.gameId}`"
                     :value="card.faceIndex || 0"
-                    @change="changeFace(card, Number($event.target.value))"
+                    @change="changeFace(card, Number($event.target.value)); closeCardActionMenu($event)"
                   >
                     <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                   </select>
                   <label :for="`move-${card.gameId}`">Move to</label>
-                  <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
+                  <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
                     <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
                       {{ destination.label }}
                     </option>
                   </select>
-                  <form class="counter-form" @submit.prevent="addCounter(card)">
+                  <form class="counter-form" @submit.prevent="addCounter(card); closeCardActionMenu($event)">
                     <label :for="`counter-${card.gameId}`">Add a counter</label>
                     <div>
                       <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
@@ -1332,6 +1478,45 @@ function changeFormat(nextFormat) {
         </section>
       </section>
     </main>
+
+    <dialog
+      ref="libraryActionDialog"
+      class="online-room-dialog library-action-dialog"
+      aria-labelledby="library-action-title"
+      @cancel.prevent="cancelLibraryAction"
+    >
+      <div v-if="pendingLibraryAction" class="online-room-dialog-content">
+        <p class="player-kicker">{{ pendingLibraryAction.method === "scry" ? "SCRY 1" : "SURVEIL 1" }}</p>
+        <h2 id="library-action-title">{{ pendingLibraryAction.card.name }}</h2>
+        <img
+          v-if="pendingLibraryAction.card.imageUrl"
+          class="library-action-card-image"
+          :src="pendingLibraryAction.card.imageUrl"
+          :alt="pendingLibraryAction.card.name"
+        />
+        <p>{{ pendingLibraryAction.card.typeLine }}</p>
+        <div class="library-action-choices">
+          <button type="button" :disabled="isLibraryActionBusy" @click="resolveLibraryAction('top')">Keep on top</button>
+          <button
+            v-if="pendingLibraryAction.method === 'scry'"
+            type="button"
+            :disabled="isLibraryActionBusy"
+            @click="resolveLibraryAction('bottom')"
+          >
+            Put on bottom
+          </button>
+          <button
+            v-else
+            type="button"
+            :disabled="isLibraryActionBusy"
+            @click="resolveLibraryAction('graveyard')"
+          >
+            Put in graveyard
+          </button>
+          <button type="button" class="online-cancel-button" :disabled="isLibraryActionBusy" @click="cancelLibraryAction">Cancel</button>
+        </div>
+      </div>
+    </dialog>
 
     <dialog ref="liveDialog" class="online-room-dialog" @cancel.prevent>
       <div class="online-room-dialog-content">

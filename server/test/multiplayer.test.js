@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { applyAction, publicState, startGame } = require("../src/multiplayer");
+const { applyAction, peekLibrary, publicState, startGame } = require("../src/multiplayer");
 
 function createRoom() {
   const cards = (prefix) => [
@@ -73,6 +73,60 @@ test("game actions update shared state and cannot modify another player's cards"
     /cannot be moved/
   );
   assert.equal(room.revision, revision);
+});
+
+test("opening hands redraw fewer cards after a mulligan and stop after keeping", () => {
+  const room = createRoom();
+  room.players.alpha.deck.cards[0].quantity = 10;
+  startGame(room);
+
+  const alpha = room.game.players.find((player) => player.userId === "alpha");
+  applyAction(room, "alpha", { type: "opening-hand" });
+  assert.equal(room.game.cards.filter((card) => card.ownerId === "alpha" && card.zone === "hand").length, 7);
+  assert.equal(alpha.openingHandDrawn, true);
+
+  applyAction(room, "alpha", { type: "opening-hand" });
+  assert.equal(room.game.cards.filter((card) => card.ownerId === "alpha" && card.zone === "hand").length, 6);
+  assert.equal(alpha.mulliganCount, 1);
+  assert.equal(publicState(room, "alpha").players.find((player) => player.isSelf).mulliganCount, 1);
+  assert.equal(publicState(room, "bravo").players.find((player) => !player.isSelf).mulliganCount, null);
+
+  applyAction(room, "alpha", { type: "keep-hand" });
+  assert.equal(alpha.openingHandKept, true);
+  assert.throws(() => applyAction(room, "alpha", { type: "opening-hand" }), /already kept/);
+  assert.throws(() => applyAction(room, "alpha", { type: "keep-hand" }), /before keeping/);
+});
+
+test("scry and surveil inspect only the player's top card and resolve valid choices", () => {
+  const room = createRoom();
+  startGame(room);
+
+  const alpha = room.game.players.find((player) => player.userId === "alpha");
+  const bravo = room.game.players.find((player) => player.userId === "bravo");
+  const alphaTop = alpha.library.at(-1);
+  const bravoTop = bravo.library.at(-1);
+  const peekedCard = peekLibrary(room, "alpha", "scry");
+
+  assert.equal(peekedCard.gameId, alphaTop);
+  assert.equal(publicState(room, "bravo").game.cards.some((card) => card.gameId === alphaTop), false);
+  assert.throws(() => peekLibrary(room, "alpha", "mill"), /Invalid library action/);
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "library-look", method: "scry", gameId: bravoTop, destination: "top" }),
+    /no longer on top/
+  );
+
+  applyAction(room, "alpha", { type: "library-look", method: "scry", gameId: alphaTop, destination: "bottom" });
+  assert.equal(alpha.library[0], alphaTop);
+  assert.equal(alpha.library.at(-1), alpha.library.find((gameId) => gameId !== alphaTop));
+
+  const surveilTop = alpha.library.at(-1);
+  applyAction(room, "alpha", { type: "library-look", method: "surveil", gameId: surveilTop, destination: "graveyard" });
+  assert.equal(alpha.library.includes(surveilTop), false);
+  assert.equal(room.game.cards.find((card) => card.gameId === surveilTop).zone, "graveyard");
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "library-look", method: "surveil", gameId: surveilTop, destination: "graveyard" }),
+    /no longer on top/
+  );
 });
 
 test("a player can control their own card on the opponent battlefield and attach it to an opponent permanent", () => {

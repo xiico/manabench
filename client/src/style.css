@@ -258,6 +258,9 @@ h1 span { color: var(--accent); }
 .library-actions button, .tap-button, .counter-form button { padding: 5px 7px; border: 1px solid #52634a; border-radius: 4px; color: #d4dfc7; background: #1a251c; font-size: 8px; }
 .library-actions button:hover:not(:disabled), .tap-button:hover, .counter-form button:hover { border-color: var(--accent); color: var(--accent); }
 .library-actions button:disabled { opacity: .4; }
+.library-action-dialog { max-height: calc(100vh - 32px); overflow: auto; }
+.library-action-card-image { display: block; width: min(220px, 100%); max-height: 48vh; align-self: center; border-radius: 7px; object-fit: contain; }
+.library-action-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .zone-cards { display: flex; flex: 1 1 auto; align-items: safe center; justify-content: safe center; gap: 7px; overflow: auto; padding: 3px 2px 7px; }
 .card-group { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
 .card-group.is-card-group { --group-peek: 16px; position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 0; width: max-content; }

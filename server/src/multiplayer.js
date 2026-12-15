@@ -49,7 +49,10 @@ function startGame(room) {
     username: player.username,
     deckName: player.deck.name,
     life: 20,
-    library: []
+    library: [],
+    openingHandDrawn: false,
+    mulliganCount: 0,
+    openingHandKept: false
   }));
   const cards = [];
   let hasCommander = false;
@@ -88,7 +91,10 @@ function publicState(room, viewerId) {
       deckName: player.deck?.name || "",
       life: state?.life ?? 20,
       libraryCount: state?.library.length ?? 0,
-      handCount: game?.cards.filter((card) => card.ownerId === player.userId && card.zone === "hand").length ?? 0
+      handCount: game?.cards.filter((card) => card.ownerId === player.userId && card.zone === "hand").length ?? 0,
+      openingHandDrawn: player.userId === viewerId && Boolean(state?.openingHandDrawn),
+      mulliganCount: player.userId === viewerId ? state?.mulliganCount ?? 0 : null,
+      openingHandKept: player.userId === viewerId && Boolean(state?.openingHandKept)
     };
   });
 
@@ -133,6 +139,24 @@ function findCard(game, gameId) {
   return game.cards.find((card) => card.gameId === gameId);
 }
 
+function peekLibrary(room, userId, action) {
+  if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
+  if (!["scry", "surveil"].includes(action)) throw new Error("Invalid library action.");
+  const player = playerState(room, userId);
+  if (!player) throw new Error("You are not in that game.");
+  const card = findCard(room.game, player.library.at(-1));
+  if (!card) return null;
+  return {
+    gameId: card.gameId,
+    name: card.name,
+    imageUrl: card.imageUrl,
+    typeLine: card.typeLine,
+    oracleText: card.oracleText,
+    faces: card.faces,
+    faceIndex: card.faceIndex
+  };
+}
+
 function groupMembers(game, card) {
   return card.groupId
     ? game.cards.filter((item) => item.groupId === card.groupId)
@@ -146,6 +170,36 @@ function applyAction(room, userId, action) {
   const player = playerState(room, userId);
 
   switch (action.type) {
+    case "opening-hand": {
+      if (player.openingHandKept) throw new Error("You have already kept your opening hand.");
+      let count = 7;
+      if (player.openingHandDrawn) {
+        if (player.mulliganCount >= 6) throw new Error("You cannot mulligan below one card.");
+        const hand = game.cards.filter((card) => card.ownerId === userId && card.zone === "hand");
+        for (const card of hand) {
+          card.zone = "library";
+          card.groupId = null;
+          card.groupOrder = null;
+          if (!player.library.includes(card.gameId)) player.library.push(card.gameId);
+        }
+        shuffle(player.library);
+        player.mulliganCount += 1;
+        count = Math.max(1, 7 - player.mulliganCount);
+      } else {
+        player.openingHandDrawn = true;
+      }
+      for (let index = 0; index < count && player.library.length; index += 1) {
+        const card = findCard(game, player.library.pop());
+        card.zone = "hand";
+      }
+      break;
+    }
+    case "keep-hand":
+      if (!player.openingHandDrawn || player.openingHandKept) {
+        throw new Error("Draw an opening hand before keeping it.");
+      }
+      player.openingHandKept = true;
+      break;
     case "draw":
     case "mill": {
       const count = action.type === "mill" ? 1 : action.count;
@@ -159,6 +213,25 @@ function applyAction(room, userId, action) {
     case "shuffle":
       shuffle(player.library);
       break;
+    case "library-look": {
+      if (!["scry", "surveil"].includes(action.method)) throw new Error("Invalid library action.");
+      const validDestination = action.destination === "top" ||
+        (action.method === "scry" && action.destination === "bottom") ||
+        (action.method === "surveil" && action.destination === "graveyard");
+      if (!validDestination) throw new Error("Invalid library action destination.");
+      const card = findCard(game, action.gameId);
+      if (player.library.at(-1) !== action.gameId || !card || card.ownerId !== userId) {
+        throw new Error("That card is no longer on top of your library.");
+      }
+      if (action.destination === "bottom") {
+        player.library.pop();
+        player.library.unshift(card.gameId);
+      } else if (action.destination === "graveyard") {
+        player.library.pop();
+        card.zone = "graveyard";
+      }
+      break;
+    }
     case "life": {
       if (!Number.isInteger(action.amount) || Math.abs(action.amount) > 1000) throw new Error("Invalid life change.");
       player.life += action.amount;
@@ -477,6 +550,19 @@ function attachMultiplayer(io) {
       }
     });
 
+    socket.on("game:look", (payload = {}, ack) => {
+      const code = payload && typeof payload === "object" ? payload.code : "";
+      const action = payload && typeof payload === "object" ? payload.action : null;
+      try {
+        const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
+        if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
+        const card = peekLibrary(room, currentPlayer.userId, action);
+        reply(ack, { ok: true, card });
+      } catch (error) {
+        reply(ack, { ok: false, error: error.message || "Could not look at the top card." });
+      }
+    });
+
     socket.on("room:leave", (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const roomCode = typeof code === "string" ? code.trim().toUpperCase() : "";
@@ -514,4 +600,4 @@ function attachMultiplayer(io) {
   cleanup.unref();
 }
 
-module.exports = { attachMultiplayer, applyAction, publicState, startGame };
+module.exports = { attachMultiplayer, applyAction, peekLibrary, publicState, startGame };
