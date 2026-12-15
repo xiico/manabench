@@ -303,6 +303,45 @@ test("the opponent can hold priority and stop the response timeout", () => {
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Upkeep");
 });
 
+test("the active player can end their turn only while they have priority or during cleanup", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, { type: "flow-advance" });
+  assert.equal(room.game.flow.priorityPlayerId, activePlayerId);
+  assert.throws(
+    () => applyAction(room, opponentId, { type: "flow-end-turn" }),
+    /Only the active player/
+  );
+
+  applyAction(room, activePlayerId, { type: "flow-end-turn" });
+  assert.equal(room.game.flow.activePlayerId, opponentId);
+  assert.equal(room.game.flow.turnNumber, 2);
+  assert.equal(room.game.flow.stepIndex, 0);
+  assert.equal(room.game.flow.priorityPlayerId, null);
+  assert.equal(room.game.flow.priorityDeadlineAt, null);
+
+  const responseRoom = createRoom();
+  startGame(responseRoom);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(responseRoom, userId, { type: "opening-hand" });
+    applyAction(responseRoom, userId, { type: "keep-hand" });
+  }
+  const responseActivePlayerId = responseRoom.game.flow.activePlayerId;
+  applyAction(responseRoom, responseActivePlayerId, { type: "flow-advance" });
+  applyAction(responseRoom, responseActivePlayerId, { type: "flow-pass-priority" });
+  assert.throws(
+    () => applyAction(responseRoom, responseActivePlayerId, { type: "flow-end-turn" }),
+    /when you have priority or during cleanup/
+  );
+});
+
 test("an opponent priority window auto-passes at its server deadline", () => {
   const room = createRoom();
   startGame(room);

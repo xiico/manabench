@@ -219,6 +219,7 @@ function publicState(room, viewerId) {
         activePlayerId: game.flow.activePlayerId,
         priorityPlayerId: game.flow.priorityPlayerId,
         priorityDeadlineAt: game.flow.priorityDeadlineAt,
+        priorityDurationMs: priorityWindowMs,
         turnNumber: game.flow.turnNumber,
         phase: flowSteps[game.flow.stepIndex].phase,
         step: flowSteps[game.flow.stepIndex].step,
@@ -348,9 +349,12 @@ function applyAction(room, userId, action) {
       if (game.flow.activePlayerId !== userId) {
         throw new Error("Only the active player can control the game flow.");
       }
-      if (game.flow.stepIndex !== flowSteps.length - 1 ||
-        game.flow.priorityPlayerId !== null) {
-        throw new Error("Advance to cleanup before ending your turn.");
+      const hasPriority = flowSteps[game.flow.stepIndex].hasPriority &&
+        game.flow.priorityPlayerId === userId;
+      const isCleanup = game.flow.stepIndex === flowSteps.length - 1 &&
+        game.flow.priorityPlayerId === null;
+      if (!hasPriority && !isCleanup) {
+        throw new Error("You can only end your turn when you have priority or during cleanup.");
       }
       const activeIndex = game.players.findIndex((playerState) => playerState.userId === userId);
       const nextPlayer = game.players[(activeIndex + 1) % game.players.length];

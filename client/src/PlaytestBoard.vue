@@ -25,6 +25,7 @@ const isLiveConnected = ref(false);
 const isLiveBusy = ref(false);
 const isLiveFlowBusy = ref(false);
 const prioritySecondsRemaining = ref(0);
+const priorityTimeRemainingMs = ref(0);
 let liveConnectionPromise = null;
 let soloGameBackup = null;
 let priorityCountdownInterval = null;
@@ -179,7 +180,11 @@ const canControlLiveFlow = computed(() => Boolean(liveGameFlow.value?.started &&
 const canPassLivePriority = computed(() => Boolean(liveGameFlow.value?.started &&
   livePriorityPlayer.value?.isSelf));
 const canEndLiveTurn = computed(() => Boolean(canControlLiveFlow.value &&
-  liveGameFlow.value?.canEndTurn && !liveGameFlow.value?.hasPriority));
+  (canPassLivePriority.value || (liveGameFlow.value?.canEndTurn && !liveGameFlow.value?.hasPriority))));
+const priorityTimeProgress = computed(() => {
+  const duration = liveGameFlow.value?.priorityDurationMs || 0;
+  return duration ? Math.min(1, Math.max(0, priorityTimeRemainingMs.value / duration)) : 0;
+});
 const hasDrawnOpeningHand = computed(() => isLiveGame.value
   ? Boolean(liveOwnPlayer.value?.openingHandDrawn)
   : openingHandDrawn.value);
@@ -210,10 +215,12 @@ watch(() => liveGameFlow.value?.priorityDeadlineAt, (deadline) => {
   priorityCountdownInterval = null;
   if (!deadline) {
     prioritySecondsRemaining.value = 0;
+    priorityTimeRemainingMs.value = 0;
     return;
   }
   const updateCountdown = () => {
-    prioritySecondsRemaining.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    priorityTimeRemainingMs.value = Math.max(0, deadline - Date.now());
+    prioritySecondsRemaining.value = Math.ceil(priorityTimeRemainingMs.value / 1000);
   };
   updateCountdown();
   priorityCountdownInterval = setInterval(updateCountdown, 250);
@@ -1132,19 +1139,30 @@ function changeFormat(nextFormat) {
     <div v-if="isLiveGame && liveGameFlow" class="turn-flow" role="group" aria-label="Game turn flow">
       <div class="turn-flow-status" aria-live="polite">
         <span>{{ liveGameFlow.started ? `TURN ${liveGameFlow.turnNumber} · ${liveFlowPlayer?.username || "Player"}` : "MULLIGAN" }}</span>
-        <strong>
-          {{ !liveGameFlow.started
-            ? hasKeptOpeningHand ? "Waiting for your opponent to keep their hand" : "Draw and keep your opening hand"
-            : liveGameFlow.hasPriority
-              ? `${liveGameFlow.phase} · ${liveGameFlow.step} · ${livePriorityPlayer?.isSelf
-                ? "Your priority"
-                : `${livePriorityPlayer?.username || "Opponent"} has priority${liveGameFlow.priorityDeadlineAt
-                  ? ` · Auto-pass in ${prioritySecondsRemaining}s`
-                  : " · Priority held"}`}`
-              : `${liveGameFlow.phase} · ${liveGameFlow.step} · ${canControlLiveFlow
-                ? "Your turn"
-                : `Waiting for ${liveFlowPlayer?.username || "opponent"} to advance`}` }}
-        </strong>
+        <div class="turn-flow-status-message">
+          <strong>
+            {{ !liveGameFlow.started
+              ? hasKeptOpeningHand ? "Waiting for your opponent to keep their hand" : "Draw and keep your opening hand"
+              : liveGameFlow.hasPriority
+                ? `${liveGameFlow.phase} · ${liveGameFlow.step} · ${livePriorityPlayer?.isSelf
+                  ? `Your priority${liveGameFlow.priorityDeadlineAt
+                    ? ` · Auto-pass in ${prioritySecondsRemaining}s`
+                    : ""}`
+                  : `${livePriorityPlayer?.username || "Opponent"} has priority${liveGameFlow.priorityDeadlineAt
+                    ? ` · Auto-pass in ${prioritySecondsRemaining}s`
+                    : " · Priority held"}`}`
+                : `${liveGameFlow.phase} · ${liveGameFlow.step} · ${canControlLiveFlow
+                  ? "Your turn"
+                  : `Waiting for ${liveFlowPlayer?.username || "opponent"} to advance`}` }}
+          </strong>
+          <span
+            v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
+            class="priority-timer"
+            :style="{ '--priority-progress': priorityTimeProgress }"
+            role="img"
+            :aria-label="`Priority window: ${prioritySecondsRemaining} seconds remaining`"
+          ></span>
+        </div>
       </div>
       <div class="turn-flow-actions">
         <button
