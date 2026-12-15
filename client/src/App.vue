@@ -1,0 +1,259 @@
+<script setup>
+import { computed, onMounted, ref } from "vue";
+import { getDeck, getDecks, saveDeck, searchCards } from "./api";
+
+const query = ref("");
+const results = ref([]);
+const cards = ref([]);
+const deckName = ref("Untitled deck");
+const decks = ref([]);
+const activeDeckId = ref("");
+const isSearching = ref(false);
+const isSaving = ref(false);
+const notice = ref("");
+const error = ref("");
+
+const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
+const uniqueCards = computed(() => cards.value.length);
+
+onMounted(loadDecks);
+
+async function loadDecks() {
+  try {
+    decks.value = await getDecks();
+  } catch (caught) {
+    error.value = `Couldn't load your saved decks: ${caught.message}`;
+  }
+}
+
+async function search() {
+  if (!query.value.trim()) return;
+  isSearching.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    const response = await searchCards(query.value.trim());
+    results.value = response.data;
+    if (!results.value.length) notice.value = "No cards found. Try a different search.";
+  } catch (caught) {
+    error.value = caught.message;
+    results.value = [];
+  } finally {
+    isSearching.value = false;
+  }
+}
+
+function addCard(card) {
+  const existing = cards.value.find((item) => item.scryfallId === card.id);
+  if (existing) {
+    if (existing.quantity < 99) existing.quantity += 1;
+    return;
+  }
+  cards.value.push({
+    scryfallId: card.id,
+    name: card.name,
+    imageUrl: card.imageUrl || "",
+    typeLine: card.type_line || "",
+    quantity: 1
+  });
+}
+
+function changeQuantity(card, amount) {
+  card.quantity += amount;
+  if (card.quantity <= 0) {
+    cards.value = cards.value.filter((item) => item.scryfallId !== card.scryfallId);
+  } else if (card.quantity > 99) {
+    card.quantity = 99;
+  }
+}
+
+function newDeck() {
+  activeDeckId.value = "";
+  deckName.value = "Untitled deck";
+  cards.value = [];
+  notice.value = "New deck started.";
+  error.value = "";
+}
+
+async function selectDeck(event) {
+  const id = event.target.value;
+  if (!id) return;
+  error.value = "";
+  try {
+    const deck = await getDeck(id);
+    activeDeckId.value = deck._id;
+    deckName.value = deck.name;
+    cards.value = deck.cards;
+    notice.value = `Loaded "${deck.name}".`;
+  } catch (caught) {
+    error.value = caught.message;
+  }
+}
+
+async function saveCurrentDeck() {
+  if (!deckName.value.trim()) {
+    error.value = "Give your deck a name before saving.";
+    return;
+  }
+  isSaving.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    const deck = await saveDeck({
+      ...(activeDeckId.value ? { _id: activeDeckId.value } : {}),
+      name: deckName.value.trim(),
+      cards: cards.value
+    });
+    activeDeckId.value = deck._id;
+    notice.value = "Deck saved.";
+    await loadDecks();
+  } catch (caught) {
+    error.value = `Couldn't save your deck: ${caught.message}`;
+  } finally {
+    isSaving.value = false;
+  }
+}
+</script>
+
+<template>
+  <div class="page-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="ManaBench home">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span>mana<span class="brand-light">bench</span></span>
+      </a>
+      <span class="topbar-note"><span class="status-dot"></span> Your personal testing ground</span>
+    </header>
+
+    <main>
+      <section class="intro">
+        <div>
+          <p class="eyebrow">THE DECK WORKSHOP</p>
+          <h1>Build your next<br /><span>great deck.</span></h1>
+          <p class="intro-copy">Find cards, shape your list, and save ideas as they take form.</p>
+        </div>
+        <div class="intro-stamp" aria-hidden="true">
+          <span class="stamp-top">BREW</span>
+          <span class="stamp-symbol">✳</span>
+          <span class="stamp-bottom">TEST · TUNE</span>
+        </div>
+      </section>
+
+      <div class="workspace">
+        <section class="panel search-panel" aria-labelledby="search-title">
+          <div class="panel-heading">
+            <div class="section-number">01</div>
+            <div>
+              <h2 id="search-title">Find your cards</h2>
+              <p>Search the Scryfall card catalog</p>
+            </div>
+          </div>
+
+          <form class="search-form" @submit.prevent="search">
+            <label class="sr-only" for="card-search">Search cards</label>
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input id="card-search" v-model="query" placeholder="Name, type, color, or Scryfall query…" />
+            <button class="search-button" type="submit" :disabled="isSearching || !query.trim()">
+              {{ isSearching ? "Searching…" : "Search" }}
+            </button>
+          </form>
+
+          <p class="query-hint">Try <button type="button" @click="query = 't:creature c:red'; search()">t:creature c:red</button> or <button type="button" @click="query = 'lightning bolt'; search()">lightning bolt</button></p>
+
+          <div v-if="results.length" class="results-meta">
+            <span>{{ results.length }} cards</span>
+            <span>Powered by Scryfall</span>
+          </div>
+
+          <div v-if="isSearching && !results.length" class="empty-state">
+            <span class="loader" aria-hidden="true"></span>
+            <p>Looking through the archives…</p>
+          </div>
+          <div v-else-if="!results.length" class="empty-state">
+            <span class="empty-symbol" aria-hidden="true">✳</span>
+            <p>Search for a card to start brewing.</p>
+            <span class="empty-subcopy">Card images and details are provided by Scryfall.</span>
+          </div>
+          <ul v-else class="result-list">
+            <li v-for="card in results" :key="card.id" class="result-card">
+              <img v-if="card.imageUrl" :src="card.imageUrl" :alt="card.name" loading="lazy" />
+              <div v-else class="card-placeholder" aria-hidden="true">✳</div>
+              <div class="result-info">
+                <strong>{{ card.name }}</strong>
+                <span>{{ card.type_line }}</span>
+                <small>{{ card.mana_cost || "No mana cost" }}</small>
+              </div>
+              <button class="add-button" type="button" :aria-label="`Add ${card.name} to deck`" @click="addCard(card)">+</button>
+            </li>
+          </ul>
+        </section>
+
+        <section class="panel deck-panel" aria-labelledby="deck-title">
+          <div class="panel-heading">
+            <div class="section-number">02</div>
+            <div>
+              <h2 id="deck-title">Your deck</h2>
+              <p>Make a list and save your build</p>
+            </div>
+            <button class="text-button new-deck-button" type="button" @click="newDeck">+ New deck</button>
+          </div>
+
+          <div class="saved-decks">
+            <label for="saved-deck">SAVED DECKS</label>
+            <select id="saved-deck" :value="activeDeckId" @change="selectDeck">
+              <option value="">Choose a deck to load…</option>
+              <option v-for="deck in decks" :key="deck._id" :value="deck._id">{{ deck.name }}</option>
+            </select>
+          </div>
+
+          <label class="sr-only" for="deck-name">Deck name</label>
+          <input id="deck-name" v-model="deckName" class="deck-name-input" maxlength="80" placeholder="Name your deck" />
+
+          <div class="deck-stats">
+            <div><strong>{{ totalCards }}</strong><span>CARDS</span></div>
+            <span class="stats-divider"></span>
+            <div><strong>{{ uniqueCards }}</strong><span>UNIQUE</span></div>
+          </div>
+
+          <div v-if="!cards.length" class="deck-empty">
+            <div class="empty-card-icon" aria-hidden="true"><span>+</span></div>
+            <strong>Your list starts here</strong>
+            <p>Add cards from search to begin building your deck.</p>
+          </div>
+          <ul v-else class="deck-list">
+            <li v-for="card in cards" :key="card.scryfallId" class="deck-card">
+              <div class="deck-card-thumb">
+                <img v-if="card.imageUrl" :src="card.imageUrl" :alt="''" loading="lazy" />
+                <span v-else aria-hidden="true">✳</span>
+              </div>
+              <div class="deck-card-info">
+                <strong>{{ card.name }}</strong>
+                <span>{{ card.typeLine }}</span>
+              </div>
+              <div class="quantity-control" :aria-label="`${card.quantity} copies of ${card.name}`">
+                <button type="button" :aria-label="`Remove one ${card.name}`" @click="changeQuantity(card, -1)">−</button>
+                <span>{{ card.quantity }}</span>
+                <button type="button" :aria-label="`Add one ${card.name}`" @click="changeQuantity(card, 1)">+</button>
+              </div>
+            </li>
+          </ul>
+
+          <div class="deck-footer">
+            <button class="save-button" type="button" :disabled="isSaving" @click="saveCurrentDeck">
+              <span aria-hidden="true">↥</span> {{ isSaving ? "Saving…" : "Save deck" }}
+            </button>
+            <p>Saved for this browser profile</p>
+          </div>
+        </section>
+      </div>
+
+      <div v-if="error" class="feedback feedback-error" role="alert">{{ error }}</div>
+      <div v-else-if="notice" class="feedback feedback-notice" role="status">{{ notice }}</div>
+    </main>
+
+    <footer class="footer">
+      <span>Made for the love of the brew.</span>
+      <span>Card data &amp; images via <a href="https://scryfall.com" target="_blank" rel="noreferrer">Scryfall</a></span>
+    </footer>
+  </div>
+</template>

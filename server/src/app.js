@@ -1,0 +1,27 @@
+const path = require("path");
+const express = require("express");
+const cardsRouter = require("./routes/cards");
+const decksRouter = require("./routes/decks");
+
+const app = express();
+const clientDist = path.resolve(__dirname, "../../client/dist");
+
+app.use(express.json({ limit: "100kb" }));
+app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+app.use("/api/cards", cardsRouter);
+app.use("/api/decks", decksRouter);
+
+if (process.env.NODE_ENV === "production") {
+  app.use(express.static(clientDist));
+  app.get("*", (_req, res) => res.sendFile(path.join(clientDist, "index.html")));
+}
+
+app.use((error, _req, res, _next) => {
+  if (error.name === "ValidationError" || error.name === "CastError" || error instanceof SyntaxError) {
+    return res.status(400).json({ error: "The submitted data is invalid." });
+  }
+  console.error(error);
+  return res.status(500).json({ error: "An unexpected server error occurred." });
+});
+
+module.exports = app;

@@ -1,0 +1,23 @@
+const mongoose = require("mongoose");
+
+const deckCardSchema = new mongoose.Schema(
+  {
+    scryfallId: { type: String, required: true },
+    name: { type: String, required: true, maxlength: 120 },
+    imageUrl: { type: String, default: "" },
+    typeLine: { type: String, default: "", maxlength: 160 },
+    quantity: { type: Number, required: true, min: 1, max: 99 }
+  },
+  { _id: false }
+);
+
+const deckSchema = new mongoose.Schema(
+  {
+    ownerId: { type: String, required: true, maxlength: 64, index: true },
+    name: { type: String, required: true, trim: true, maxlength: 80 },
+    cards: { type: [deckCardSchema], default: [] }
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model("Deck", deckSchema);

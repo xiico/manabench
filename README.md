@@ -1,0 +1,38 @@
+# ManaBench
+
+ManaBench is a Vue and Express starter for building Magic: The Gathering decks with Scryfall card search. Deck lists are stored in MongoDB. Gameplay, matchmaking, and account authentication are not part of this first milestone.
+
+## Requirements
+
+- Node.js 22 or newer
+- MongoDB (local or hosted)
+
+## Run locally
+
+1. Install dependencies from the project root:
+
+   ```sh
+   npm install
+   ```
+
+2. Start MongoDB locally. In development, the server defaults to `mongodb://127.0.0.1:27017/manabench`; to use a different connection string, copy `.env.example` to `.env` and update `MONGODB_URI`.
+3. Start the API and Vue development server:
+
+   ```sh
+   npm run dev
+   ```
+
+   The Vue app runs on `http://localhost:5173` and proxies `/api` requests to the Express server on port 3000.
+
+If startup reports an invalid MongoDB URI, check that `MONGODB_URI` is either unset (to use the local default) or starts with `mongodb://` or `mongodb+srv://`. Do not share a connection string containing credentials.
+
+## Deploy to Heroku
+
+1. Create a Heroku app and provision or connect a MongoDB database. Set `MONGODB_URI` in the app's Config Vars.
+2. Set `NPM_CONFIG_PRODUCTION=false` in Config Vars so the client build dependencies are available during deployment.
+3. Deploy this repository. Heroku runs the `heroku-postbuild` script to build the client, then uses the `Procfile` to run `npm start`; the root start script serves the built Vue app and API from one web process.
+4. Node.js 22 is specified in `package.json`.
+
+The app does not include user accounts. Each browser profile gets a local player ID used to keep its saved deck list separate; this is a convenience boundary, not authentication or authorization.
+
+Scryfall card data and images are served by the Scryfall API. See [Scryfall's API guidelines](https://scryfall.com/docs/api) and [card data usage notes](https://scryfall.com/docs/faqs/what-are-the-licenses-for-the-artwork-and-card-data).

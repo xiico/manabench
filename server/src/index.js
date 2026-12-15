@@ -1,0 +1,36 @@
+const path = require("node:path");
+require("dotenv").config({ path: path.resolve(__dirname, "../../.env") });
+
+const mongoose = require("mongoose");
+const app = require("./app");
+
+const port = process.env.PORT || 3000;
+const configuredMongoUri = process.env.MONGODB_URI?.trim();
+const mongoUri =
+  configuredMongoUri ||
+  (process.env.NODE_ENV === "production" ? "" : "mongodb://127.0.0.1:27017/manabench");
+
+if (!mongoUri) {
+  console.error("MONGODB_URI is required to start ManaBench in production.");
+  process.exit(1);
+}
+
+if (!/^mongodb(?:\+srv)?:\/\//.test(mongoUri)) {
+  console.error(
+    "Invalid MONGODB_URI: it must start with mongodb:// or mongodb+srv://. " +
+      "To use the local development default, remove MONGODB_URI from the root .env file."
+  );
+  process.exit(1);
+}
+
+mongoose
+  .connect(mongoUri)
+  .then(() => {
+    app.listen(port, () => {
+      console.log(`ManaBench server listening on port ${port}`);
+    });
+  })
+  .catch((error) => {
+    console.error("Could not connect to MongoDB:", error.message);
+    process.exit(1);
+  });
