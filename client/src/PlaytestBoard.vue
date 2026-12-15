@@ -134,7 +134,14 @@ async function loadOpponentDeck() {
 }
 
 function displayedFace(card) {
-  return card.faces?.[card.faceIndex || 0] || {
+  const face = card.faces?.[card.faceIndex || 0];
+  if (face) {
+    return {
+      ...face,
+      imageUrl: face.imageUrl || card.imageUrl
+    };
+  }
+  return {
     name: card.name,
     imageUrl: card.imageUrl,
     typeLine: card.typeLine,
