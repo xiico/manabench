@@ -44,7 +44,7 @@ const zones = computed(() => zoneDefinitions.map((zone) => ({
   ...zone,
   cards: cardsInZones.value.filter((card) => card.zone === zone.key)
 })));
-const localZones = computed(() => zones.value.filter((zone) => !zone.key.startsWith("opponent-")));
+const localZones = computed(() => zones.value.filter((zone) => !zone.key.startsWith("opponent-") && zone.key !== "command"));
 const opponentZones = computed(() => zones.value.filter((zone) => zone.key.startsWith("opponent-")));
 
 function displayedFace(card) {
@@ -167,20 +167,13 @@ function changeCounter(card, counter, amount) {
             <h2>Opponent board</h2>
           </div>
           <span class="waiting-badge"><span></span> Not connected</span>
-          <div class="opponent-life" aria-label="Opponent life total unavailable">— <span>LIFE</span></div>
         </div>
 
         <div class="opponent-board">
           <section class="opponent-library" aria-label="Opponent library hidden">
             <div class="opponent-card-back" aria-hidden="true">✳</div>
             <span>Library · hidden</span>
-          </section>
-          <section class="opponent-zone zone-opponent-hand" aria-label="Opponent hand hidden">
-            <header class="zone-heading"><h3>Hand</h3><span>hidden</span></header>
-            <div class="opponent-hidden-hand">
-              <div class="opponent-card-back" aria-hidden="true">✳</div>
-              <p>Cards stay hidden.</p>
-            </div>
+            <div class="opponent-life" aria-label="Opponent life total unavailable">— <span>LIFE</span></div>
           </section>
 
           <section
