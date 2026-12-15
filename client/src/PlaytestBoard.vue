@@ -18,6 +18,7 @@ const zoneDefinitions = [
   { key: "exile", label: "Exile" },
   { key: "command", label: "Command zone" },
   { key: "opponent-hand", label: "Opponent hand" },
+  { key: "opponent-command", label: "Opponent command zone" },
   { key: "opponent-battlefield", label: "Opponent battlefield" },
   { key: "opponent-combat", label: "Opponent combat" },
   { key: "opponent-graveyard", label: "Opponent graveyard" },
@@ -25,24 +26,40 @@ const zoneDefinitions = [
 ];
 
 let nextCardId = 0;
-function createLibraryCards(cards) {
-  const libraryCards = cards.flatMap((card) =>
-    Array.from({ length: card.quantity }, () => ({
-      ...card,
-      gameId: `${card.scryfallId}-${nextCardId++}`,
-      faceIndex: card.faceIndex || 0,
-      faceDown: false,
-      tapped: false,
-      counters: [],
-      counterDraft: "+1/+1"
-    }))
-  );
-  return shuffleCards(libraryCards);
+function createGameCard(card, owner) {
+  return {
+    ...card,
+    gameId: `${card.scryfallId}-${nextCardId++}`,
+    owner,
+    faceIndex: card.faceIndex || 0,
+    faceDown: false,
+    tapped: false,
+    counters: [],
+    counterDraft: "+1/+1"
+  };
 }
 
-const library = ref(createLibraryCards(props.deck.cards));
+function createDeckState(cards, owner = "local") {
+  const commanderZone = owner === "opponent" ? "opponent-command" : "command";
+  const commanderCards = [];
+  const libraryCards = cards.flatMap((card) =>
+    Array.from({ length: card.quantity }, (_, index) => {
+      const gameCard = createGameCard(card, owner);
+      if (card.isCommander && index === 0) {
+        gameCard.zone = commanderZone;
+        commanderCards.push(gameCard);
+        return null;
+      }
+      return gameCard;
+    }).filter(Boolean)
+  );
+  return { library: shuffleCards(libraryCards), commanderCards };
+}
+
+const initialDeckState = createDeckState(props.deck.cards);
+const library = ref(initialDeckState.library);
 const opponentLibrary = ref([]);
-const cardsInZones = ref([]);
+const cardsInZones = ref(initialDeckState.commanderCards);
 const life = ref(20);
 const draggedCardId = ref(null);
 const focusedCard = ref(null);
@@ -52,6 +69,7 @@ const selectedOpponentId = ref("");
 const opponentDecks = ref([]);
 const selectedOpponentDeckId = ref("");
 const opponentDeck = ref(null);
+const format = ref(initialDeckState.commanderCards.length ? "commander" : "constructed");
 const isLoadingOpponents = ref(false);
 const isLoadingOpponentDecks = ref(false);
 const isLoadingOpponentDeck = ref(false);
@@ -61,8 +79,18 @@ const zones = computed(() => zoneDefinitions.map((zone) => ({
   ...zone,
   cards: cardsInZones.value.filter((card) => card.zone === zone.key)
 })));
-const localZones = computed(() => zones.value.filter((zone) => !zone.key.startsWith("opponent-") && zone.key !== "command"));
-const opponentZones = computed(() => zones.value.filter((zone) => zone.key.startsWith("opponent-")));
+const showCommanderZones = computed(() => format.value === "commander" || cardsInZones.value.some((card) =>
+  card.zone === "command" || card.zone === "opponent-command"
+));
+const localZones = computed(() => zones.value.filter((zone) =>
+  !zone.key.startsWith("opponent-") && (zone.key !== "command" || showCommanderZones.value)
+));
+const availableZoneDefinitions = computed(() => zoneDefinitions.filter((zone) =>
+  !["command", "opponent-command"].includes(zone.key) || showCommanderZones.value
+));
+const opponentZones = computed(() => zones.value.filter((zone) =>
+  zone.key.startsWith("opponent-") && (zone.key !== "opponent-command" || showCommanderZones.value)
+));
 const selectedOpponent = computed(() => opponentPlayers.value.find((player) => player.id === selectedOpponentId.value));
 
 onMounted(loadOpponentPlayers);
@@ -86,6 +114,7 @@ async function selectOpponent(playerId) {
   selectedOpponentDeckId.value = "";
   opponentDeck.value = null;
   opponentLibrary.value = [];
+  cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== "opponent");
   isLoadingOpponentDecks.value = false;
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
@@ -108,6 +137,7 @@ function selectOpponentDeck(deckId) {
   selectedOpponentDeckId.value = deckId;
   opponentDeck.value = null;
   opponentLibrary.value = [];
+  cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== "opponent");
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
 }
@@ -123,7 +153,10 @@ async function loadOpponentDeck() {
     const deck = await getPlayerDeck(playerId, deckId);
     if (selectedOpponentId.value !== playerId || selectedOpponentDeckId.value !== deckId) return;
     opponentDeck.value = deck;
-    opponentLibrary.value = createLibraryCards(deck.cards);
+    const deckState = createDeckState(deck.cards, "opponent");
+    opponentLibrary.value = deckState.library;
+    cardsInZones.value.push(...deckState.commanderCards);
+    if (deckState.commanderCards.length) format.value = "commander";
   } catch (caught) {
     if (selectedOpponentId.value === playerId && selectedOpponentDeckId.value === deckId) {
       opponentError.value = `Couldn't load this deck: ${caught.message}`;
@@ -266,7 +299,7 @@ function changeCounter(card, counter, amount) {
       </div>
     </div>
 
-    <main class="game-table">
+    <main class="game-table" :class="{ 'commander-format': showCommanderZones }">
       <section class="opponent-half" aria-label="Remote player area">
         <div class="opponent-heading">
           <div>
@@ -306,6 +339,11 @@ function changeCounter(card, counter, amount) {
             >
               {{ isLoadingOpponentDeck ? "Loading…" : opponentDeck?.id === selectedOpponentDeckId ? "Loaded" : "Load deck" }}
             </button>
+          </div>
+          <div class="format-toggle" role="group" aria-label="Playtest format">
+            <span class="format-label">FORMAT</span>
+            <button type="button" :aria-pressed="format === 'constructed'" @click="format = 'constructed'">Constructed</button>
+            <button type="button" :aria-pressed="format === 'commander'" @click="format = 'commander'">Commander</button>
           </div>
           <span v-if="opponentError" class="opponent-error" role="alert">{{ opponentError }}</span>
         </div>
@@ -392,7 +430,9 @@ function changeCounter(card, counter, amount) {
                   </select>
                   <label :for="`move-${card.gameId}`">Move to</label>
                   <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
-                    <option v-for="destination in zoneDefinitions" :key="destination.key" :value="destination.key">{{ destination.label }}</option>
+                    <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
+                      {{ destination.label }}
+                    </option>
                   </select>
                   <form class="counter-form" @submit.prevent="addCounter(card)">
                     <label :for="`counter-${card.gameId}`">Add a counter</label>
@@ -498,7 +538,7 @@ function changeCounter(card, counter, amount) {
                 </select>
                 <label :for="`move-${card.gameId}`">Move to</label>
                 <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
-                  <option v-for="destination in zoneDefinitions" :key="destination.key" :value="destination.key">
+                  <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
                     {{ destination.label }}
                   </option>
                 </select>

@@ -149,8 +149,16 @@ function addCard(card) {
     oracleText: card.oracleText || "",
     faces: card.faces || [],
     faceIndex: 0,
-    quantity: 1
+    quantity: 1,
+    isCommander: false
   });
+}
+
+function toggleCommander(card) {
+  const shouldMarkCommander = !card.isCommander;
+  for (const deckCard of cards.value) {
+    deckCard.isCommander = shouldMarkCommander && deckCard === card;
+  }
 }
 
 function showCardPreview(card) {
@@ -363,6 +371,15 @@ async function saveCurrentDeck() {
               <div class="deck-card-info">
                 <strong>{{ card.name }}</strong>
                 <span>{{ card.typeLine }}</span>
+                <button
+                  class="commander-toggle"
+                  :class="{ 'is-commander': card.isCommander }"
+                  type="button"
+                  :aria-pressed="Boolean(card.isCommander)"
+                  @click="toggleCommander(card)"
+                >
+                  {{ card.isCommander ? "Commander" : "Set as commander" }}
+                </button>
                 <details v-if="card.oracleText" class="card-rules">
                   <summary>Card text</summary>
                   <p>{{ card.oracleText }}</p>

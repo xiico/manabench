@@ -21,6 +21,7 @@ const deckCardSchema = new mongoose.Schema(
       ],
       default: []
     },
+    isCommander: { type: Boolean, default: false },
     quantity: { type: Number, required: true, min: 1, max: 99 }
   },
   { _id: false }
