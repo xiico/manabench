@@ -109,6 +109,8 @@ h1 span { color: var(--accent); }
 .quantity-control button:hover { border-color: var(--accent); color: var(--accent); }
 .quantity-control span { min-width: 12px; color: #e5e9db; font-family: "DM Mono", monospace; font-size: 10px; text-align: center; }
 .deck-footer { display: flex; align-items: center; gap: 13px; padding: 17px 22px; border-top: 1px solid #334036; }
+.playtest-button { min-width: 105px; height: 36px; padding: 0 11px; border: 1px solid #52634a; border-radius: 5px; color: var(--accent); background: transparent; font-size: 10px; font-weight: 600; }
+.playtest-button:hover:not(:disabled) { border-color: var(--accent); background: #c6e47b14; }
 .save-button { min-width: 126px; height: 36px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 5px; color: #1c2619; background: var(--accent); font-size: 11px; font-weight: 700; }
 .save-button span { font-size: 15px; }
 .deck-footer p { margin: 0; color: #748176; font-size: 9px; }
@@ -131,6 +133,72 @@ h1 span { color: var(--accent); }
 .auth-error { margin: 4px 0 0; color: #f0a996; font-size: 10px; line-height: 1.5; }
 .auth-switch { margin: 17px 0 0; color: #91a092; font-size: 10px; text-align: center; }
 .auth-switch button { padding: 0; border: 0; color: var(--accent); background: transparent; font-size: inherit; }
+.playtest-shell { min-height: 100vh; color: #eee9dc; background: #101712; }
+.playtest-topbar { height: 58px; display: grid; grid-template-columns: 1fr minmax(160px, 1fr) 1fr; align-items: center; gap: 12px; padding: 0 22px; border-bottom: 1px solid #344237; background: #141d17; }
+.back-to-deck { width: fit-content; padding: 7px 10px; border: 1px solid #3b4b3c; border-radius: 5px; color: #d3ddce; background: transparent; font-size: 10px; }
+.back-to-deck:hover { border-color: var(--accent); color: var(--accent); }
+.playtest-title { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.playtest-title span, .player-kicker { color: #91a77e; font-family: "DM Mono", monospace; font-size: 8px; letter-spacing: 1.5px; }
+.playtest-title strong { max-width: 100%; overflow: hidden; color: #eee9dc; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.local-only-badge { justify-self: end; padding: 5px 8px; border: 1px solid #3d4b3e; border-radius: 20px; color: #95a08f; font-family: "DM Mono", monospace; font-size: 8px; }
+.game-table { display: flex; min-height: 650px; height: calc(100vh - 58px); flex-direction: column; }
+.opponent-half { position: relative; display: flex; flex: 0 0 34%; flex-direction: column; min-height: 190px; overflow: hidden; padding: 17px 25px; border-bottom: 1px solid #62715b; background: linear-gradient(160deg, #18231b, #151d17); }
+.opponent-heading, .local-player-header { display: flex; align-items: center; justify-content: space-between; gap: 15px; }
+.opponent-heading h2, .local-player-header h2 { margin: 4px 0 0; color: #e8e8dc; font-family: "Playfair Display", serif; font-size: 19px; font-weight: 500; }
+.waiting-badge { display: flex; align-items: center; gap: 7px; color: #879287; font-size: 9px; }
+.waiting-badge span { width: 7px; height: 7px; border-radius: 50%; background: #7e8b7b; }
+.opponent-zones { display: grid; flex: 1; grid-template-columns: minmax(100px, .7fr) 1.6fr minmax(100px, .7fr); gap: 12px; margin-top: 15px; opacity: .46; }
+.opponent-zones div { display: flex; align-items: flex-start; justify-content: space-between; padding: 9px; border: 1px dashed #566350; border-radius: 6px; color: #96a08f; font-family: "DM Mono", monospace; font-size: 8px; letter-spacing: 1px; }
+.opponent-zones span { color: #899385; }
+.opponent-note { position: absolute; right: 0; bottom: 8px; left: 0; margin: 0; color: #78867a; font-size: 9px; text-align: center; }
+.local-half { display: flex; flex: 1 1 66%; flex-direction: column; min-height: 430px; padding: 14px 20px 18px; background: radial-gradient(ellipse at 50% 0, #263328 0, #18221b 60%); }
+.local-player-header { flex: 0 0 auto; padding: 0 4px 12px; }
+.local-player-header h2 { font-size: 17px; }
+.life-tracker { display: flex; align-items: center; gap: 12px; }
+.life-tracker > button { width: 30px; height: 30px; border: 1px solid #53634a; border-radius: 50%; color: var(--accent); background: #18221b; font-size: 18px; line-height: 1; }
+.life-tracker > button:hover { border-color: var(--accent); background: #c6e47b14; }
+.life-tracker div { display: flex; align-items: baseline; gap: 5px; }
+.life-tracker strong { color: var(--accent); font-family: "DM Mono", monospace; font-size: 25px; font-weight: 500; }
+.life-tracker span { color: #8e9b8c; font-family: "DM Mono", monospace; font-size: 8px; letter-spacing: 1px; }
+.zone-grid { display: grid; flex: 1 1 auto; min-height: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(125px, 1fr); gap: 9px; overflow-y: auto; padding: 2px; }
+.game-zone { min-width: 0; overflow: auto; padding: 8px; border: 1px solid #405044; border-radius: 6px; background: #131c16a8; transition: border-color .15s, background .15s; }
+.game-zone.zone-drag-over:active, .game-zone:hover { border-color: #68785f; }
+.zone-hand { grid-column: 2 / 4; }
+.zone-battlefield { grid-column: 1 / 3; grid-row: span 2; }
+.zone-combat { grid-column: 3; grid-row: span 2; }
+.zone-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.zone-heading h3 { margin: 0; color: #c8d0bf; font-family: "DM Mono", monospace; font-size: 9px; font-weight: 500; letter-spacing: 1.2px; text-transform: uppercase; }
+.zone-heading > span { min-width: 19px; padding: 3px 5px; border-radius: 9px; color: var(--accent); background: #a4c7661b; font-family: "DM Mono", monospace; font-size: 8px; text-align: center; }
+.library-controls { display: flex; align-items: center; justify-content: center; gap: 14px; min-height: 85px; }
+.library-stack { width: 46px; height: 63px; display: grid; flex: 0 0 auto; place-items: center; border: 1px solid #a6b887; border-radius: 5px; color: var(--accent); background: repeating-linear-gradient(45deg, #263725, #263725 4px, #1d2b1f 4px, #1d2b1f 8px); box-shadow: 3px 3px 0 #111a14, 5px 5px 0 #42533f; font-size: 20px; }
+.library-actions { display: flex; flex-wrap: wrap; gap: 6px; max-width: 220px; }
+.library-actions button, .tap-button, .counter-form button { padding: 6px 9px; border: 1px solid #465743; border-radius: 4px; color: #d4dfc7; background: #1a251c; font-size: 9px; }
+.library-actions button:hover:not(:disabled), .tap-button:hover, .counter-form button:hover { border-color: var(--accent); color: var(--accent); }
+.library-actions button:disabled { opacity: .4; }
+.zone-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); align-content: start; gap: 7px; }
+.game-card { display: flex; min-width: 0; gap: 7px; padding: 5px; border: 1px solid #3a493d; border-radius: 5px; background: #1b261e; }
+.game-card-tapped { border-color: #819957; background: #222c1c; }
+.game-card-image, .game-card-placeholder { width: 38px; height: 53px; flex: 0 0 auto; border-radius: 3px; object-fit: cover; background: #2b382f; transition: transform .18s; }
+.game-card-tapped .game-card-image { transform: rotate(90deg) scale(.74); }
+.game-card-placeholder { display: grid; place-items: center; color: var(--accent); }
+.game-card-content { min-width: 0; flex: 1; }
+.game-card-content > strong { display: block; overflow: hidden; color: #e7e5d9; font-size: 9px; line-height: 1.35; text-overflow: ellipsis; }
+.counter-chips { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+.counter-chips span { padding: 2px 4px; border-radius: 8px; color: #e1efbd; background: #738b421f; font-family: "DM Mono", monospace; font-size: 7px; }
+.game-card-tools { margin-top: 5px; color: #b6c1af; font-size: 8px; }
+.game-card-tools summary { width: fit-content; cursor: pointer; color: #a8b99a; }
+.game-card-tools label { display: block; margin: 6px 0 3px; color: #89978b; font-size: 8px; }
+.game-card-tools select, .counter-form input { width: 100%; min-width: 0; padding: 5px; border: 1px solid #3d4c40; border-radius: 4px; color: #d8ddcf; background: #111a14; font-size: 8px; }
+.tap-button { margin-top: 6px; }
+.counter-form { margin-top: 7px; }
+.counter-form label { margin-top: 0; }
+.counter-form > div { display: flex; gap: 4px; }
+.counter-form button { padding: 4px 7px; }
+.counter-list { display: grid; gap: 3px; margin-top: 5px; }
+.counter-list > div { display: flex; align-items: center; gap: 4px; color: #c7d2bc; font-size: 8px; }
+.counter-list span { flex: 1; }
+.counter-list button { width: 20px; height: 19px; border: 1px solid #465743; border-radius: 3px; color: var(--accent); background: #1a251c; }
+.zone-empty { margin: 18px 4px; color: #768478; font-size: 9px; text-align: center; }
 .card-preview-dialog { position: relative; max-width: min(90vw, 488px); max-height: 90vh; overflow: visible; padding: 0; border: 0; border-radius: 10px; color: inherit; background: transparent; }
 .card-preview-dialog::backdrop { background: #050906d9; backdrop-filter: blur(2px); }
 .card-preview-dialog > img { display: block; max-width: 90vw; max-height: 90vh; border-radius: 10px; box-shadow: 0 18px 70px #000a; }
@@ -144,6 +212,7 @@ h1 span { color: var(--accent); }
 @media (max-width: 800px) {
   .page-shell { padding: 0 24px; }
   .workspace { grid-template-columns: 1fr; }
+  .deck-footer { flex-wrap: wrap; }
   .panel { min-height: auto; }
   .intro { min-height: 220px; }
   .intro-stamp { margin-right: 15px; }
@@ -156,6 +225,21 @@ h1 span { color: var(--accent); }
   .topbar-actions { gap: 8px; }
   .topbar-note { display: none; }
   .auth-trigger { padding: 7px 9px; }
+  .playtest-topbar { grid-template-columns: 1fr 1.2fr auto; gap: 6px; padding: 0 10px; }
+  .back-to-deck { padding: 7px; font-size: 9px; }
+  .playtest-title strong { font-size: 9px; }
+  .local-only-badge { padding: 5px 6px; font-size: 7px; }
+  .game-table { height: auto; min-height: calc(100vh - 58px); }
+  .opponent-half { flex-basis: 210px; padding: 14px 12px 25px; }
+  .opponent-heading h2 { font-size: 16px; }
+  .opponent-zones { grid-template-columns: minmax(65px, .7fr) 1.2fr minmax(65px, .7fr); gap: 5px; }
+  .opponent-zones div { padding: 6px; font-size: 7px; }
+  .local-half { min-height: 620px; padding: 13px 10px; }
+  .zone-grid { min-height: 560px; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(140px, auto); }
+  .zone-hand, .zone-battlefield, .zone-combat { grid-column: auto; grid-row: auto; }
+  .zone-hand, .zone-battlefield { grid-column: 1 / -1; }
+  .zone-cards { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+  .deck-footer { gap: 8px; padding: 14px 15px; }
   .intro { min-height: 205px; }
   .intro-copy { max-width: 250px; font-size: 12px; line-height: 1.6; }
   .intro-stamp { width: 78px; height: 78px; margin-right: 0; }

@@ -1,6 +1,6 @@
 # ManaBench
 
-ManaBench is a Vue and Express starter for building Magic: The Gathering decks with Scryfall card search. User accounts and deck lists are stored in MongoDB. Gameplay and matchmaking are not included yet.
+ManaBench is a Vue and Express starter for building Magic: The Gathering decks with Scryfall card search. User accounts and deck lists are stored in MongoDB. It includes a local-only, manual playtest board; online play and matchmaking are not included yet.
 
 ## Requirements
 
@@ -35,5 +35,9 @@ If startup reports an invalid MongoDB URI, check that `MONGODB_URI` is either un
 5. Node.js 22 is specified in `package.json`.
 
 Accounts use a unique username and password. Passwords are hashed, and the browser keeps a signed-in token for up to seven days. There is no email verification or password recovery yet. Existing decks saved before accounts were added are claimed by the account when you sign in from the same browser profile; decks cannot be recovered if that browser's local data is gone.
+
+## Local playtesting
+
+From the deck builder, add cards and select **Playtest deck**. The local board starts with the deck in its library; draw or mill cards, shuffle, and move cards between hand, battlefield, combat, graveyard, exile, and command zone by dragging them or using each card's actions. Life totals and per-card counters can be changed freely. No game rules are enforced. The opponent area is a placeholder, and the playtest state is temporary: it is not synchronized or saved.
 
 Scryfall card data and images are served by the Scryfall API. See [Scryfall's API guidelines](https://scryfall.com/docs/api) and [card data usage notes](https://scryfall.com/docs/faqs/what-are-the-licenses-for-the-artwork-and-card-data).

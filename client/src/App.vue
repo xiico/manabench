@@ -11,6 +11,7 @@ import {
   searchCards,
   setSessionToken
 } from "./api";
+import PlaytestBoard from "./PlaytestBoard.vue";
 
 const query = ref("");
 const results = ref([]);
@@ -29,6 +30,7 @@ const authMode = ref("login");
 const authUsername = ref("");
 const authPassword = ref("");
 const authDialog = ref(null);
+const playtestDeck = ref(null);
 const previewCard = ref(null);
 const previewDialog = ref(null);
 
@@ -104,6 +106,14 @@ function logout() {
   deckName.value = "Untitled deck";
   cards.value = [];
   notice.value = "You are signed out.";
+}
+
+function startPlaytest() {
+  if (!cards.value.length) return;
+  playtestDeck.value = {
+    name: deckName.value.trim() || "Untitled deck",
+    cards: cards.value.map((card) => ({ ...card }))
+  };
 }
 
 async function search() {
@@ -213,7 +223,8 @@ async function saveCurrentDeck() {
 </script>
 
 <template>
-  <div class="page-shell">
+  <PlaytestBoard v-if="playtestDeck" :deck="playtestDeck" @exit="playtestDeck = null" />
+  <div v-else class="page-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="ManaBench home">
         <span class="brand-mark" aria-hidden="true">M</span>
@@ -363,6 +374,9 @@ async function saveCurrentDeck() {
           </ul>
 
           <div class="deck-footer">
+            <button class="playtest-button" type="button" :disabled="!cards.length" @click="startPlaytest">
+              Playtest deck
+            </button>
             <button class="save-button" type="button" :disabled="isSaving" @click="saveCurrentDeck">
               <span aria-hidden="true">↥</span> {{ isSaving ? "Saving…" : "Save deck" }}
             </button>
