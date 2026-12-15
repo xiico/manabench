@@ -2,13 +2,16 @@
 import { computed, nextTick, onMounted, ref } from "vue";
 import {
   clearSessionToken,
+  copyDeck,
   getCurrentUser,
   getDeck,
   getDecks,
+  getPlayerDeck,
   login,
   register,
   saveDeck,
   searchCards,
+  searchDecks,
   setSessionToken
 } from "./api";
 import PlaytestBoard from "./PlaytestBoard.vue";
@@ -33,6 +36,14 @@ const authDialog = ref(null);
 const playtestDeck = ref(null);
 const previewCard = ref(null);
 const previewDialog = ref(null);
+
+const deckSearchQuery = ref("");
+const deckSearchResults = ref([]);
+const isSearchingDecks = ref(false);
+const isCopyingDeck = ref(false);
+const expandedDeckId = ref(null);
+const deckPreview = ref(null);
+const isLoadingDeckPreview = ref(false);
 
 const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
 const uniqueCards = computed(() => cards.value.length);
@@ -232,6 +243,64 @@ async function saveCurrentDeck() {
     isSaving.value = false;
   }
 }
+
+async function searchForDecks() {
+  if (!deckSearchQuery.value.trim()) return;
+  isSearchingDecks.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    deckSearchResults.value = await searchDecks(deckSearchQuery.value.trim());
+    if (!deckSearchResults.value.length) notice.value = "No decks found. Try a different search.";
+  } catch (caught) {
+    error.value = caught.message;
+    deckSearchResults.value = [];
+  } finally {
+    isSearchingDecks.value = false;
+  }
+}
+
+async function toggleDeckPreview(deck) {
+  if (expandedDeckId.value === deck.id) {
+    expandedDeckId.value = null;
+    deckPreview.value = null;
+    return;
+  }
+  
+  isLoadingDeckPreview.value = true;
+  error.value = "";
+  try {
+    const fullDeck = await getPlayerDeck(deck.ownerId, deck.id);
+    deckPreview.value = fullDeck;
+    expandedDeckId.value = deck.id;
+  } catch (caught) {
+    error.value = `Couldn't load deck: ${caught.message}`;
+  } finally {
+    isLoadingDeckPreview.value = false;
+  }
+}
+
+async function copyDeckToCollection(deckId) {
+  if (!user.value) {
+    notice.value = "Sign in to copy decks to your collection.";
+    openAuth("login");
+    return;
+  }
+  isCopyingDeck.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    const copiedDeck = await copyDeck(deckId);
+    notice.value = `Deck "${copiedDeck.name}" added to your collection.`;
+    await loadDecks();
+    expandedDeckId.value = null;
+    deckPreview.value = null;
+  } catch (caught) {
+    error.value = caught.message;
+  } finally {
+    isCopyingDeck.value = false;
+  }
+}
 </script>
 
 <template>
@@ -274,7 +343,7 @@ async function saveCurrentDeck() {
       </section>
 
       <div class="workspace">
-        <section class="panel search-panel" aria-labelledby="search-title">
+        <section class="panel search-panel" aria-labelledby="card-search-title">
           <div class="panel-heading">
             <div class="section-number">01</div>
             <div>
@@ -410,6 +479,103 @@ async function saveCurrentDeck() {
             </button>
             <p>{{ user ? `Signed in as ${user.username}` : "Sign in to save decks to your account" }}</p>
           </div>
+        </section>
+
+        <section class="panel deck-search-panel" aria-labelledby="deck-search-title">
+          <div class="panel-heading">
+            <div class="section-number">03</div>
+            <div>
+              <h2 id="deck-search-title">Find other decks</h2>
+              <p>Search community decks to copy</p>
+            </div>
+          </div>
+
+          <form class="search-form" @submit.prevent="searchForDecks">
+            <label class="sr-only" for="deck-search">Search decks</label>
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input id="deck-search" v-model="deckSearchQuery" placeholder="Deck name…" />
+            <button class="search-button" type="submit" :disabled="isSearchingDecks || !deckSearchQuery.trim()">
+              {{ isSearchingDecks ? "Searching…" : "Search" }}
+            </button>
+          </form>
+
+          <div v-if="deckSearchResults.length" class="results-meta">
+            <span>{{ deckSearchResults.length }} decks</span>
+          </div>
+
+          <div v-if="isSearchingDecks && !deckSearchResults.length" class="empty-state">
+            <span class="loader" aria-hidden="true"></span>
+            <p>Searching the community…</p>
+          </div>
+          <div v-else-if="!deckSearchResults.length" class="empty-state">
+            <span class="empty-symbol" aria-hidden="true">✳</span>
+            <p>Search for a deck to find community builds.</p>
+          </div>
+          <ul v-else class="result-list deck-results-list">
+            <li v-for="deck in deckSearchResults" :key="deck.id" class="result-deck" :class="{ 'is-expanded': expandedDeckId === deck.id }">
+              <div class="deck-result-header">
+                <button
+                  class="deck-name-button"
+                  type="button"
+                  :aria-expanded="expandedDeckId === deck.id"
+                  :aria-label="`View cards in ${deck.name}`"
+                  @click="toggleDeckPreview(deck)"
+                >
+                  <strong>{{ deck.name }}</strong>
+                  <span class="expand-icon" aria-hidden="true">{{ expandedDeckId === deck.id ? '▼' : '▶' }}</span>
+                </button>
+                <div class="deck-meta">
+                  <span class="deck-owner">by {{ deck.owner }}</span>
+                  <small>Updated {{ new Date(deck.updatedAt).toLocaleDateString() }}</small>
+                </div>
+              </div>
+              <button
+                class="copy-button"
+                type="button"
+                :aria-label="`Copy ${deck.name} to your collection`"
+                :disabled="isCopyingDeck"
+                @click="copyDeckToCollection(deck.id)"
+              >
+                {{ isCopyingDeck ? "Copying…" : "Copy" }}
+              </button>
+
+              <div v-if="expandedDeckId === deck.id" class="deck-preview">
+                <div v-if="isLoadingDeckPreview" class="preview-loading">
+                  <span class="loader" aria-hidden="true"></span>
+                  <p>Loading deck cards…</p>
+                </div>
+                <div v-else-if="deckPreview">
+                  <div class="preview-stats">
+                    <strong>{{ deckPreview.cards.reduce((sum, card) => sum + card.quantity, 0) }}</strong> cards
+                    <span class="stats-divider"></span>
+                    <strong>{{ deckPreview.cards.length }}</strong> unique
+                  </div>
+                  <ul v-if="deckPreview.cards.length" class="deck-preview-cards">
+                    <li v-for="card in deckPreview.cards" :key="card.scryfallId" class="preview-card-item">
+                      <div class="preview-card-info">
+                        <span class="card-quantity">{{ card.quantity }}×</span>
+                        <button
+                          v-if="card.imageUrl"
+                          class="card-name-button"
+                          type="button"
+                          :aria-label="`Show image of ${card.name}`"
+                          @click="showCardPreview(card)"
+                        >
+                          <strong>{{ card.name }}</strong>
+                        </button>
+                        <strong v-else>{{ card.name }}</strong>
+                        <span class="card-type">{{ card.typeLine }}</span>
+                      </div>
+                      <span v-if="card.isCommander" class="commander-badge">C</span>
+                    </li>
+                  </ul>
+                  <div v-else class="empty-deck">
+                    <p>No cards in this deck</p>
+                  </div>
+                </div>
+              </div>
+            </li>
+          </ul>
         </section>
       </div>
 

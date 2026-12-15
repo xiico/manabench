@@ -85,3 +85,14 @@ export function saveDeck(deck) {
     body: JSON.stringify(deck)
   });
 }
+
+export function searchDecks(query) {
+  return request(`/api/decks/search?name=${encodeURIComponent(query)}`);
+}
+
+export function copyDeck(deckId) {
+  return request(`/api/decks/${encodeURIComponent(deckId)}/copy`, {
+    method: "POST",
+    body: JSON.stringify({})
+  });
+}
