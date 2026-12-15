@@ -137,7 +137,7 @@ const localZones = computed(() => zones.value.filter((zone) =>
   !zone.key.startsWith("opponent-") && (zone.key !== "command" || showCommanderZones.value)
 ));
 const availableZoneDefinitions = computed(() => zoneDefinitions.filter((zone) =>
-  (!multiplayerMode.value || !zone.key.startsWith("opponent-")) &&
+  (!multiplayerMode.value || !zone.key.startsWith("opponent-") || zone.key === "opponent-battlefield") &&
   (!["command", "opponent-command"].includes(zone.key) || showCommanderZones.value)
 ));
 const opponentZones = computed(() => zones.value.filter((zone) =>
@@ -709,7 +709,7 @@ function millOpponentCard() {
 
 function moveCard(card, zone) {
   if (isLiveGame.value) {
-    if (card.owner !== "local" || zone.startsWith("opponent-")) return;
+    if (card.owner !== "local") return;
     submitLiveAction({ type: "move", gameId: card.gameId, zone });
     return;
   }

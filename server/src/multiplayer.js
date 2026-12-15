@@ -31,6 +31,7 @@ function makeCard(card, ownerId, zone) {
     ...(typeof card.toObject === "function" ? card.toObject() : card),
     gameId: randomUUID(),
     ownerId,
+    controllerId: ownerId,
     zone,
     faceDown: false,
     tapped: false,
@@ -101,7 +102,9 @@ function publicState(room, viewerId) {
         gameId: card.gameId,
         ownerId: card.ownerId,
         isMine,
-        zone: isMine ? card.zone : `opponent-${card.zone}`,
+        zone: (["battlefield", "combat"].includes(card.zone)
+          ? card.controllerId || card.ownerId
+          : card.ownerId) === viewerId ? card.zone : `opponent-${card.zone}`,
         name: hidden ? "Face-down card" : card.name,
         imageUrl: hidden ? "" : card.imageUrl,
         typeLine: hidden ? "" : card.typeLine,
@@ -167,14 +170,42 @@ function applyAction(room, userId, action) {
       break;
     case "move": {
       const card = findCard(game, action.gameId);
-      if (!card || card.ownerId !== userId || !playableZones.has(action.zone)) throw new Error("This card cannot be moved there.");
-      for (const member of groupMembers(game, card)) member.zone = action.zone;
-      if (action.zone === "library") {
-        for (const member of groupMembers(game, card)) {
-          if (!player.library.includes(member.gameId)) player.library.push(member.gameId);
+      const opponentBattlefield = action.zone === "opponent-battlefield";
+      if (!card || card.ownerId !== userId ||
+        (!playableZones.has(action.zone) && !opponentBattlefield)) {
+        throw new Error("This card cannot be moved there.");
+      }
+      const opponentId = opponentBattlefield
+        ? Object.keys(room.players).find((id) => id !== userId)
+        : null;
+      if (opponentBattlefield && !opponentId) throw new Error("There is no opponent in this game.");
+
+      const members = groupMembers(game, card);
+      const isAttachedCard = card.groupId && members.some((member) =>
+        (member.groupOrder ?? 0) < (card.groupOrder ?? 0)
+      );
+      const movingMembers = isAttachedCard ? [card] : members;
+      if (isAttachedCard) {
+        card.groupId = null;
+        card.groupOrder = null;
+        if (members.length === 2) {
+          const remaining = members.find((member) => member !== card);
+          remaining.groupId = null;
+          remaining.groupOrder = null;
         }
-      } else {
-        player.library = player.library.filter((id) => !groupMembers(game, card).some((member) => member.gameId === id));
+      }
+      const destination = opponentBattlefield ? "battlefield" : action.zone;
+      for (const member of movingMembers) {
+        member.zone = destination;
+        member.controllerId = ["battlefield", "combat"].includes(destination)
+          ? opponentId || userId
+          : member.ownerId;
+        const owner = playerState(room, member.ownerId);
+        if (destination === "library") {
+          if (!owner.library.includes(member.gameId)) owner.library.push(member.gameId);
+        } else {
+          owner.library = owner.library.filter((id) => id !== member.gameId);
+        }
       }
       break;
     }
@@ -217,14 +248,22 @@ function applyAction(room, userId, action) {
     case "group": {
       const first = findCard(game, action.firstId);
       const second = findCard(game, action.secondId);
-      if (!first || !second || first.ownerId !== userId || second.ownerId !== userId ||
+      const crossOwnerAttachment = first && second &&
+        first.ownerId === userId && second.ownerId !== userId &&
+        first.zone === "battlefield" && second.zone === "battlefield" &&
+        second.controllerId !== userId;
+      if (!first || !second || first.ownerId !== userId ||
+        (second.ownerId !== userId && !crossOwnerAttachment) ||
         first.zone === "library" || second.zone === "library" ||
         first.gameId === second.gameId) {
         throw new Error("These cards cannot be grouped.");
       }
       const members = groupMembers(game, second);
       const groupId = second.groupId || randomUUID();
-      if (!second.groupId) second.groupOrder = 0;
+      if (!second.groupId) {
+        second.groupId = groupId;
+        second.groupOrder = 0;
+      }
       const previousGroupId = first.groupId;
       first.groupId = null;
       first.groupOrder = null;
@@ -236,6 +275,7 @@ function applyAction(room, userId, action) {
         }
       }
       first.zone = second.zone;
+      first.controllerId = second.controllerId || second.ownerId;
       first.groupId = groupId;
       first.groupOrder = Math.max(0, ...members.map((item) => item.groupOrder ?? 0)) + 1;
       break;

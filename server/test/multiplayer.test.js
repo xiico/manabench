@@ -74,3 +74,53 @@ test("game actions update shared state and cannot modify another player's cards"
   );
   assert.equal(room.revision, revision);
 });
+
+test("a player can control their own card on the opponent battlefield and attach it to an opponent permanent", () => {
+  const room = createRoom();
+  startGame(room);
+
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const alphaCard = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
+  applyAction(room, "alpha", { type: "move", gameId: alphaCard.gameId, zone: "opponent-battlefield" });
+
+  assert.equal(alphaCard.zone, "battlefield");
+  assert.equal(alphaCard.controllerId, "bravo");
+  assert.equal(
+    publicState(room, "alpha").game.cards.find((card) => card.gameId === alphaCard.gameId).zone,
+    "opponent-battlefield"
+  );
+  assert.equal(
+    publicState(room, "bravo").game.cards.find((card) => card.gameId === alphaCard.gameId).zone,
+    "battlefield"
+  );
+
+  applyAction(room, "bravo", { type: "draw", count: 1 });
+  const bravoPermanent = room.game.cards.find((card) => card.ownerId === "bravo" && card.zone === "hand");
+  applyAction(room, "bravo", { type: "move", gameId: bravoPermanent.gameId, zone: "battlefield" });
+  applyAction(room, "alpha", { type: "group", firstId: alphaCard.gameId, secondId: bravoPermanent.gameId });
+
+  assert.equal(alphaCard.controllerId, "bravo");
+  assert.ok(alphaCard.groupId);
+  assert.equal(alphaCard.groupId, bravoPermanent.groupId);
+
+  applyAction(room, "alpha", { type: "move", gameId: alphaCard.gameId, zone: "graveyard" });
+  assert.equal(alphaCard.zone, "graveyard");
+  assert.equal(alphaCard.groupId, null);
+  assert.equal(bravoPermanent.zone, "battlefield");
+  assert.equal(bravoPermanent.groupId, null);
+});
+
+test("a player cannot attach a card to an opponent card outside the battlefield", () => {
+  const room = createRoom();
+  startGame(room);
+
+  const alphaCard = room.game.cards.find((card) => card.ownerId === "alpha");
+  const bravoCard = room.game.cards.find((card) => card.ownerId === "bravo");
+  alphaCard.zone = "battlefield";
+  bravoCard.zone = "hand";
+
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "group", firstId: alphaCard.gameId, secondId: bravoCard.gameId }),
+    /cannot be grouped/
+  );
+});
