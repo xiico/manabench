@@ -17,6 +17,20 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+router.get("/recent", async (req, res, next) => {
+  try {
+    const user = await User.findById(req.userId).select("recentOpponents").lean();
+    if (!user?.recentOpponents?.length) return res.json([]);
+    const players = await User.find({ _id: { $in: user.recentOpponents } })
+      .select("username")
+      .sort({ username: 1 })
+      .lean();
+    return res.json(players.map(({ _id, username }) => ({ id: _id.toString(), username })));
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get("/:playerId/decks", async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.playerId)) {
     return res.status(404).json({ error: "Player not found." });

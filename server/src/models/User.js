@@ -12,7 +12,8 @@ const userSchema = new mongoose.Schema(
       maxlength: 24,
       match: /^[a-z0-9_]+$/
     },
-    passwordHash: { type: String, required: true }
+    passwordHash: { type: String, required: true },
+    recentOpponents: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }]
   },
   { timestamps: true }
 );

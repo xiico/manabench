@@ -61,6 +61,10 @@ export function getPlayers() {
   return request("/api/players");
 }
 
+export function getRecentPlayers() {
+  return request("/api/players/recent");
+}
+
 export function getPlayerDecks(playerId) {
   return request(`/api/players/${encodeURIComponent(playerId)}/decks`);
 }

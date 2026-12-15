@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, ref } from "vue";
-import { getPlayerDeck, getPlayerDecks, getPlayers } from "./api";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { io } from "socket.io-client";
+import { getPlayerDeck, getPlayerDecks, getPlayers, getRecentPlayers } from "./api";
 
 const props = defineProps({
   deck: { type: Object, required: true },
@@ -9,7 +10,18 @@ const props = defineProps({
   isAuthenticated: { type: Boolean, default: false }
 });
 
-defineEmits(["exit"]);
+const emit = defineEmits(["exit"]);
+const multiplayerMode = ref(false);
+const multiplayerSocket = ref(null);
+const multiplayerRoom = ref(null);
+const liveDialog = ref(null);
+const liveInviteCode = ref("");
+const liveRoomCode = ref("");
+const liveDeckId = ref("");
+const isLiveConnected = ref(false);
+const isLiveBusy = ref(false);
+let liveConnectionPromise = null;
+let soloGameBackup = null;
 
 const zoneDefinitions = [
   { key: "library", label: "Library" },
@@ -95,11 +107,13 @@ const cardsInZones = ref(initialDeckState.commanderCards);
 const localDeck = ref(props.deck);
 const selectedLocalDeckId = ref(props.deck.id || "");
 const life = ref(20);
+const opponentLife = ref(null);
 const draggedCardId = ref(null);
 const groupSelection = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
 const opponentPlayers = ref([]);
+const recentPlayers = ref([]);
 const selectedOpponentId = ref("");
 const opponentDecks = ref([]);
 const selectedOpponentDeckId = ref("");
@@ -123,7 +137,8 @@ const localZones = computed(() => zones.value.filter((zone) =>
   !zone.key.startsWith("opponent-") && (zone.key !== "command" || showCommanderZones.value)
 ));
 const availableZoneDefinitions = computed(() => zoneDefinitions.filter((zone) =>
-  !["command", "opponent-command"].includes(zone.key) || showCommanderZones.value
+  (!multiplayerMode.value || !zone.key.startsWith("opponent-")) &&
+  (!["command", "opponent-command"].includes(zone.key) || showCommanderZones.value)
 ));
 const opponentZones = computed(() => zones.value.filter((zone) =>
   zone.key.startsWith("opponent-") && (zone.key !== "opponent-command" || showCommanderZones.value)
@@ -139,8 +154,24 @@ const selectedOpponent = computed(() =>
   opponentPlayers.value.find((player) => player.id === selectedOpponentId.value)
 );
 const selectedGroupCard = computed(() => cardsInZones.value.find((card) => card.gameId === groupSelection.value));
+const liveOwnPlayer = computed(() => multiplayerRoom.value?.players.find((player) => player.isSelf));
+const liveOpponent = computed(() => multiplayerRoom.value?.players.find((player) => !player.isSelf));
+const isLiveGame = computed(() => multiplayerMode.value && Boolean(multiplayerRoom.value?.game));
+const liveSessionKey = `manabench-live-room:${props.localPlayer?.id || "guest"}`;
 
-onMounted(loadOpponentPlayers);
+onMounted(() => {
+  loadOpponentPlayers();
+  loadRecentPlayers();
+  const savedRoomCode = sessionStorage.getItem(liveSessionKey);
+  if (savedRoomCode && props.isAuthenticated) {
+    multiplayerMode.value = true;
+    liveRoomCode.value = savedRoomCode;
+    liveDialog.value?.showModal();
+    connectMultiplayer().catch((caught) => {
+      opponentError.value = caught.message;
+    });
+  }
+});
 
 function removePlayerCards(owner) {
   const removedCards = cardsInZones.value.filter((card) => card.owner === owner);
@@ -206,6 +237,292 @@ async function loadOpponentPlayers() {
     isLoadingOpponents.value = false;
   }
 }
+
+async function loadRecentPlayers() {
+  if (!props.isAuthenticated) return;
+  try {
+    recentPlayers.value = await getRecentPlayers();
+  } catch (caught) {
+    opponentError.value = `Couldn't load recent players: ${caught.message}`;
+  }
+}
+
+function backupSoloGame() {
+  if (soloGameBackup) return;
+  soloGameBackup = JSON.parse(JSON.stringify({
+    library: library.value,
+    opponentLibrary: opponentLibrary.value,
+    cardsInZones: cardsInZones.value,
+    localDeck: localDeck.value,
+    opponentDeck: opponentDeck.value,
+    selectedLocalDeckId: selectedLocalDeckId.value,
+    selectedOpponentId: selectedOpponentId.value,
+    selectedOpponentDeckId: selectedOpponentDeckId.value,
+    life: life.value,
+    format: format.value
+  }));
+}
+
+function restoreSoloGame() {
+  if (!soloGameBackup) return;
+  library.value = soloGameBackup.library;
+  opponentLibrary.value = soloGameBackup.opponentLibrary;
+  cardsInZones.value = soloGameBackup.cardsInZones;
+  localDeck.value = soloGameBackup.localDeck;
+  opponentDeck.value = soloGameBackup.opponentDeck;
+  selectedLocalDeckId.value = soloGameBackup.selectedLocalDeckId;
+  selectedOpponentId.value = soloGameBackup.selectedOpponentId;
+  selectedOpponentDeckId.value = soloGameBackup.selectedOpponentDeckId;
+  life.value = soloGameBackup.life;
+  format.value = soloGameBackup.format;
+  soloGameBackup = null;
+}
+
+function applyLiveRoomState(room) {
+  multiplayerRoom.value = room;
+  liveRoomCode.value = room.code;
+
+  if (room.status === "closed") {
+    sessionStorage.removeItem(liveSessionKey);
+    multiplayerRoom.value = null;
+    liveRoomCode.value = "";
+    multiplayerMode.value = false;
+    liveDialog.value?.close();
+    restoreSoloGame();
+    opponentError.value = "The online game has ended.";
+    return;
+  }
+
+  sessionStorage.setItem(liveSessionKey, room.code);
+  const opponent = room.players.find((player) => !player.isSelf);
+  if (opponent && !opponentPlayers.value.some((player) => player.id === opponent.id)) {
+    opponentPlayers.value = [...opponentPlayers.value, opponent];
+  }
+  selectedOpponentId.value = opponent?.id || "";
+  if (!room.game) return;
+
+  backupSoloGame();
+  const self = room.players.find((player) => player.isSelf);
+  if (!self) return;
+  const other = room.players.find((player) => !player.isSelf);
+  cardsInZones.value = room.game.cards.map((card) => ({
+    ...card,
+    owner: card.isMine ? "local" : "opponent"
+  }));
+  for (let index = 0; index < (other?.handCount || 0); index += 1) {
+    cardsInZones.value.push({
+      gameId: `hidden-opponent-hand-${index}`,
+      name: "Hidden card",
+      owner: "opponent",
+      zone: "opponent-hand",
+      faceDown: true,
+      tapped: false,
+      counters: [],
+      counterDraft: "",
+      faces: [],
+      groupId: null,
+      groupOrder: null
+    });
+  }
+  library.value = Array.from({ length: self.libraryCount }, (_, index) => ({ gameId: `hidden-library-${index}` }));
+  opponentLibrary.value = Array.from({ length: other?.libraryCount || 0 }, (_, index) => ({ gameId: `hidden-opponent-library-${index}` }));
+  localDeck.value = { id: liveDeckId.value, name: self.deckName };
+  opponentDeck.value = other ? { name: other.deckName } : null;
+  life.value = self.life;
+  opponentLife.value = other?.life ?? null;
+  format.value = room.game.format;
+  groupSelection.value = null;
+  focusedCard.value = null;
+  pinnedCardId.value = null;
+  liveDialog.value?.close();
+}
+
+function emitLive(event, payload) {
+  return new Promise((resolve, reject) => {
+    const socket = multiplayerSocket.value;
+    if (!socket?.connected) {
+      reject(new Error("Connecting to the game server. Try again in a moment."));
+      return;
+    }
+    socket.timeout(10000).emit(event, payload, (timeoutError, response) => {
+      if (timeoutError) {
+        reject(new Error("The game server did not respond. Please try again."));
+      } else if (!response?.ok) {
+        reject(new Error(response?.error || "The game action failed."));
+      } else {
+        if (response.state) applyLiveRoomState(response.state);
+        resolve(response);
+      }
+    });
+  });
+}
+
+function connectMultiplayer() {
+  if (multiplayerSocket.value?.connected) return Promise.resolve();
+  if (liveConnectionPromise) return liveConnectionPromise;
+
+  const socket = io({
+    autoConnect: false,
+    auth: { token: localStorage.getItem("manabench-session-token") }
+  });
+  multiplayerSocket.value = socket;
+  liveConnectionPromise = new Promise((resolve, reject) => {
+    let connecting = true;
+    socket.on("connect", async () => {
+      isLiveConnected.value = true;
+      const savedCode = sessionStorage.getItem(liveSessionKey);
+      if (savedCode) {
+        liveRoomCode.value = savedCode;
+        try {
+          await emitLive("room:resume", { code: savedCode });
+        } catch (caught) {
+          sessionStorage.removeItem(liveSessionKey);
+          liveRoomCode.value = "";
+          opponentError.value = caught.message;
+        }
+      }
+      if (connecting) {
+        connecting = false;
+        liveConnectionPromise = null;
+        resolve();
+      }
+    });
+    socket.on("disconnect", () => {
+      isLiveConnected.value = false;
+    });
+    socket.on("connect_error", (caught) => {
+      isLiveConnected.value = false;
+      opponentError.value = caught.message || "Could not connect to the game server.";
+      if (connecting) {
+        connecting = false;
+        liveConnectionPromise = null;
+        reject(caught);
+      }
+    });
+    socket.on("room:state", applyLiveRoomState);
+    socket.connect();
+  });
+  return liveConnectionPromise;
+}
+
+async function openOnlinePlaytest() {
+  if (!props.isAuthenticated) return;
+  multiplayerMode.value = true;
+  opponentError.value = "";
+  loadRecentPlayers();
+  liveDeckId.value = localDeckOptions.value.some((deck) => deck.id === selectedLocalDeckId.value)
+    ? selectedLocalDeckId.value
+    : localDeckOptions.value[0]?.id || "";
+  liveInviteCode.value = new URLSearchParams(window.location.search).get("room") || "";
+  if (!liveDialog.value?.open) liveDialog.value?.showModal();
+  try {
+    await connectMultiplayer();
+  } catch (caught) {
+    opponentError.value = caught.message;
+  }
+}
+
+function closeOnlineLobby() {
+  if (multiplayerRoom.value) return;
+  multiplayerMode.value = false;
+  liveDialog.value?.close();
+}
+
+async function createLiveRoom() {
+  if (!liveDeckId.value) {
+    opponentError.value = "Choose one of your saved decks first.";
+    return;
+  }
+  isLiveBusy.value = true;
+  opponentError.value = "";
+  try {
+    await emitLive("room:create", { deckId: liveDeckId.value });
+  } catch (caught) {
+    opponentError.value = caught.message;
+  } finally {
+    isLiveBusy.value = false;
+  }
+}
+
+async function joinLiveRoom() {
+  const code = liveInviteCode.value.trim().toUpperCase();
+  if (!/^[A-F0-9]{8}$/.test(code)) {
+    opponentError.value = "Enter the 8-character room code.";
+    return;
+  }
+  isLiveBusy.value = true;
+  opponentError.value = "";
+  try {
+    await emitLive("room:join", { code });
+  } catch (caught) {
+    opponentError.value = caught.message;
+  } finally {
+    isLiveBusy.value = false;
+  }
+}
+
+async function chooseLiveDeck() {
+  if (!liveDeckId.value) {
+    opponentError.value = "Choose one of your saved decks first.";
+    return;
+  }
+  isLiveBusy.value = true;
+  opponentError.value = "";
+  try {
+    await emitLive("room:select-deck", { code: liveRoomCode.value, deckId: liveDeckId.value });
+  } catch (caught) {
+    opponentError.value = caught.message;
+  } finally {
+    isLiveBusy.value = false;
+  }
+}
+
+async function copyLiveRoomCode() {
+  try {
+    await navigator.clipboard.writeText(liveRoomCode.value);
+    opponentError.value = "";
+  } catch {
+    opponentError.value = `Share this room code: ${liveRoomCode.value}`;
+  }
+}
+
+async function leaveLiveRoom() {
+  try {
+    if (liveRoomCode.value && multiplayerSocket.value?.connected) {
+      await emitLive("room:leave", { code: liveRoomCode.value });
+    }
+  } catch (caught) {
+    opponentError.value = caught.message;
+    return;
+  }
+  sessionStorage.removeItem(liveSessionKey);
+  multiplayerRoom.value = null;
+  liveRoomCode.value = "";
+  multiplayerMode.value = false;
+  liveDialog.value?.close();
+  restoreSoloGame();
+}
+
+function exitPlaytest() {
+  if (multiplayerRoom.value) {
+    leaveLiveRoom().finally(() => emit("exit"));
+  } else {
+    emit("exit");
+  }
+}
+
+async function submitLiveAction(action) {
+  if (!isLiveGame.value || !liveRoomCode.value) return;
+  try {
+    await emitLive("game:action", { code: liveRoomCode.value, action });
+  } catch (caught) {
+    opponentError.value = caught.message;
+  }
+}
+
+onBeforeUnmount(() => {
+  multiplayerSocket.value?.disconnect();
+});
 
 async function selectOpponent(playerId) {
   const previousOpponentId = selectedOpponentId.value;
@@ -318,6 +635,13 @@ function displayedFace(card) {
 }
 
 function drawCard(destination = "hand", source = library) {
+  if (isLiveGame.value) {
+    if (source !== library) return;
+    submitLiveAction(destination === "graveyard"
+      ? { type: "mill" }
+      : { type: "draw", count: 1 });
+    return;
+  }
   const card = source.value.at(-1);
   if (!card) return;
   for (const groupCard of getGroupMembers(card)) {
@@ -328,20 +652,33 @@ function drawCard(destination = "hand", source = library) {
 }
 
 function drawStartingHand() {
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "draw", count: 7 });
+    return;
+  }
   for (let count = 0; count < 7 && library.value.length; count += 1) {
     drawCard();
   }
 }
 
 function millCard() {
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "mill" });
+    return;
+  }
   drawCard("graveyard");
 }
 
 function shuffleLibrary(source = library) {
+  if (isLiveGame.value) {
+    if (source === library) submitLiveAction({ type: "shuffle" });
+    return;
+  }
   shuffleCards(source.value);
 }
 
 function shuffleOpponentLibrary() {
+  if (isLiveGame.value) return;
   shuffleLibrary(opponentLibrary);
 }
 
@@ -354,20 +691,28 @@ function shuffleCards(cards) {
 }
 
 function drawOpponentCard() {
+  if (isLiveGame.value) return;
   drawCard("opponent-hand", opponentLibrary);
 }
 
 function drawOpponentStartingHand() {
+  if (isLiveGame.value) return;
   for (let count = 0; count < 7 && opponentLibrary.value.length; count += 1) {
     drawOpponentCard();
   }
 }
 
 function millOpponentCard() {
+  if (isLiveGame.value) return;
   drawCard("opponent-graveyard", opponentLibrary);
 }
 
 function moveCard(card, zone) {
+  if (isLiveGame.value) {
+    if (card.owner !== "local" || zone.startsWith("opponent-")) return;
+    submitLiveAction({ type: "move", gameId: card.gameId, zone });
+    return;
+  }
   if (!cardsInZones.value.includes(card)) return;
   const groupCards = getGroupMembers(card);
   if (groupCards.includes(groupSelection.value)) groupSelection.value = null;
@@ -419,6 +764,11 @@ function removeCardFromGroup(card) {
 
 function groupCards(firstId, secondId) {
   if (!firstId || firstId === secondId) return;
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "group", firstId, secondId });
+    groupSelection.value = null;
+    return;
+  }
   const firstCard = cardsInZones.value.find((card) => card.gameId === firstId);
   const secondCard = cardsInZones.value.find((card) => card.gameId === secondId);
   if (!firstCard || !secondCard) {
@@ -467,6 +817,11 @@ function dropOnCard(card) {
 }
 
 function ungroupCard(card, event) {
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "ungroup", gameId: card.gameId });
+    event.currentTarget.closest("details").open = false;
+    return;
+  }
   const groupMembers = getGroupMembers(card);
   if (groupMembers[0] === card) {
     for (const member of groupMembers) {
@@ -502,6 +857,11 @@ function closePreview() {
 function addCounter(card) {
   const name = card.counterDraft.trim();
   if (!name) return;
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "counter", gameId: card.gameId, name, amount: 1 });
+    card.counterDraft = "+1/+1";
+    return;
+  }
   const existing = card.counters.find((counter) => counter.name.toLowerCase() === name.toLowerCase());
   if (existing) {
     existing.count += 1;
@@ -511,19 +871,66 @@ function addCounter(card) {
 }
 
 function changeCounter(card, counter, amount) {
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "counter", gameId: card.gameId, name: counter.name, amount });
+    return;
+  }
   counter.count += amount;
   if (counter.count <= 0) {
     card.counters = card.counters.filter((item) => item !== counter);
   }
+}
+
+function changeLife(amount) {
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "life", amount });
+    return;
+  }
+  life.value += amount;
+}
+
+function toggleTapped(card) {
+  if (isLiveGame.value) {
+    if (card.owner === "local") submitLiveAction({ type: "tap", gameId: card.gameId, tapped: !card.tapped });
+    return;
+  }
+  card.tapped = !card.tapped;
+}
+
+function toggleFaceDown(card) {
+  if (isLiveGame.value) {
+    if (card.owner === "local") submitLiveAction({ type: "face-down", gameId: card.gameId, faceDown: !card.faceDown });
+    return;
+  }
+  card.faceDown = !card.faceDown;
+}
+
+function changeFace(card, faceIndex) {
+  if (isLiveGame.value) {
+    if (card.owner === "local") submitLiveAction({ type: "face", gameId: card.gameId, faceIndex });
+    return;
+  }
+  card.faceIndex = faceIndex;
+}
+
+function changeFormat(nextFormat) {
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "format", format: nextFormat });
+    return;
+  }
+  format.value = nextFormat;
 }
 </script>
 
 <template>
   <div class="playtest-shell">
     <div class="playtest-floating">
-      <button class="back-to-deck" type="button" @click="$emit('exit')">← Deck builder</button>
+      <button class="back-to-deck" type="button" @click="exitPlaytest">← Deck builder</button>
+      <button class="back-to-deck" type="button" :disabled="!isAuthenticated" @click="multiplayerRoom ? leaveLiveRoom() : openOnlinePlaytest()">
+        {{ !isAuthenticated ? "Sign in to play online" : multiplayerRoom ? "Leave online game" : "Play online" }}
+      </button>
       <div class="playtest-title">
-        <span>LOCAL PLAYTEST · LOCAL ONLY</span>
+        <span>{{ isLiveGame ? "ONLINE PLAYTEST · LIVE" : "LOCAL PLAYTEST · LOCAL ONLY" }}</span>
         <strong>{{ localDeck?.name || "No local deck loaded" }}</strong>
       </div>
     </div>
@@ -536,10 +943,10 @@ function changeCounter(card, counter, amount) {
         <div class="opponent-heading">
           <div>
             <span class="player-kicker">OPPONENT</span>
-            <h2>Opponent board</h2>
+            <h2>{{ multiplayerMode ? liveOpponent?.username || "Opponent board" : "Opponent board" }}</h2>
           </div>
-          <span class="waiting-badge"><span></span> {{ selectedOpponent?.username || "Not connected" }}</span>
-          <div class="opponent-controls">
+          <span class="waiting-badge"><span></span> {{ multiplayerMode ? (liveOpponent?.connected ? "Connected" : "Waiting") : selectedOpponent?.username || "Not connected" }}</span>
+          <div v-if="!multiplayerMode" class="opponent-controls">
             <select
               aria-label="Choose opponent"
               :value="selectedOpponentId"
@@ -577,10 +984,16 @@ function changeCounter(card, counter, amount) {
               {{ isLoadingOpponentDeck ? "Loading…" : opponentDeck?.id === selectedOpponentDeckId ? "Loaded" : "Load deck" }}
             </button>
           </div>
+          <div v-else class="opponent-controls">
+            <span v-if="multiplayerRoom">Room {{ multiplayerRoom.code }}</span>
+            <span v-else>{{ isLiveConnected ? "Connect to a room" : "Connecting…" }}</span>
+            <button v-if="multiplayerRoom" type="button" @click="copyLiveRoomCode">Copy code</button>
+            <button v-if="multiplayerRoom" type="button" @click="leaveLiveRoom">Leave</button>
+          </div>
           <div class="format-toggle" role="group" aria-label="Playtest format">
             <span class="format-label">FORMAT</span>
-            <button type="button" :aria-pressed="format === 'constructed'" @click="format = 'constructed'">Constructed</button>
-            <button type="button" :aria-pressed="format === 'commander'" @click="format = 'commander'">Commander</button>
+            <button type="button" :aria-pressed="format === 'constructed'" @click="changeFormat('constructed')">Constructed</button>
+            <button type="button" :aria-pressed="format === 'commander'" @click="changeFormat('commander')">Commander</button>
           </div>
           <span v-if="opponentError" class="opponent-error" role="alert">{{ opponentError }}</span>
         </div>
@@ -589,14 +1002,16 @@ function changeCounter(card, counter, amount) {
           <section class="opponent-library" aria-label="Opponent library hidden">
             <div class="opponent-card-back" aria-hidden="true">✳</div>
             <span>{{ opponentDeck ? opponentDeck.name : "Library · hidden" }}</span>
-            <span v-if="opponentDeck" class="opponent-library-count">{{ opponentLibrary.length }} cards loaded</span>
-            <div class="library-actions opponent-library-actions">
+            <span v-if="opponentDeck" class="opponent-library-count">{{ opponentLibrary.length }} cards {{ multiplayerMode ? "in library" : "loaded" }}</span>
+            <div v-if="!multiplayerMode" class="library-actions opponent-library-actions">
               <button type="button" :disabled="!opponentLibrary.length" @click="drawOpponentCard()">Draw</button>
               <button type="button" :disabled="!opponentLibrary.length" @click="drawOpponentStartingHand()">Draw 7</button>
               <button type="button" :disabled="!opponentLibrary.length" @click="millOpponentCard()">Mill</button>
               <button type="button" :disabled="opponentLibrary.length < 2" @click="shuffleOpponentLibrary">Shuffle</button>
             </div>
-            <div class="opponent-life" aria-label="Opponent life total unavailable">— <span>LIFE</span></div>
+            <div class="opponent-life" :aria-label="multiplayerMode ? 'Opponent life total' : 'Opponent life total unavailable'">
+              {{ multiplayerMode ? opponentLife : "—" }} <span>LIFE</span>
+            </div>
           </section>
 
           <section
@@ -637,8 +1052,8 @@ function changeCounter(card, counter, amount) {
                     '--stack-index': index,
                     zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                   } : undefined"
-                  draggable="true"
-                  @dragstart="draggedCardId = card.gameId"
+                  :draggable="!multiplayerMode || card.owner === 'local'"
+                  @dragstart="draggedCardId = multiplayerMode && card.owner !== 'local' ? null : card.gameId"
                   @dragend="draggedCardId = null"
                   @dragover.prevent.stop
                   @drop.prevent.stop="dropOnCard(card)"
@@ -663,25 +1078,25 @@ function changeCounter(card, counter, amount) {
                     </span>
                   </button>
                   <button
-                    v-if="!entry.groupId || card.gameId === entry.mainCard.gameId"
+                    v-if="(!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                     class="face-down-toggle"
                     type="button"
                     :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
                     :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
-                    @click.stop="card.faceDown = !card.faceDown"
+                    @click.stop="toggleFaceDown(card)"
                   >
                     {{ card.faceDown ? "↑" : "↓" }}
                   </button>
-                  <details class="game-card-tools">
+                  <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools">
                     <summary aria-label="Opponent card actions">•••</summary>
-                    <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
+                    <button class="tap-button" type="button" @click="toggleTapped(card)">
                       {{ card.tapped ? "Untap" : "Tap" }}
                     </button>
                     <button
                       v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
                       class="tap-button"
                       type="button"
-                      @click="card.faceDown = !card.faceDown"
+                      @click="toggleFaceDown(card)"
                     >
                       {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                     </button>
@@ -694,7 +1109,7 @@ function changeCounter(card, counter, amount) {
                       v-if="!card.faceDown && card.faces?.length > 1"
                       :id="`face-${card.gameId}`"
                       :value="card.faceIndex || 0"
-                      @change="card.faceIndex = Number($event.target.value)"
+                      @change="changeFace(card, Number($event.target.value))"
                     >
                       <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                     </select>
@@ -722,9 +1137,10 @@ function changeCounter(card, counter, amount) {
 
       <section class="game-zones" aria-label="Local player zones">
         <div class="local-player-info">
-          <div class="local-avatar" aria-hidden="true">M</div>
-          <div class="local-player-name"><span>YOUR SIDE</span><strong>Local player</strong></div>
+          <div class="local-avatar" aria-hidden="true">{{ multiplayerMode ? (localPlayer?.username?.charAt(0).toUpperCase() || "Y") : "M" }}</div>
+          <div class="local-player-name"><span>YOUR SIDE</span><strong>{{ multiplayerMode ? localPlayer?.username || "You" : "Local player" }}</strong></div>
           <select
+            v-if="!multiplayerMode"
             class="local-deck-select"
             aria-label="Choose your deck"
             :value="selectedLocalDeckId"
@@ -743,10 +1159,11 @@ function changeCounter(card, counter, amount) {
               {{ deckOption.name }} · {{ deckOption.ownerUsername }}
             </option>
           </select>
+          <span v-else class="live-deck-label">{{ localDeck?.name || "Your deck" }}</span>
           <div class="life-tracker" aria-label="Life total">
-            <button type="button" aria-label="Lose one life" @click="life -= 1">−</button>
+            <button type="button" aria-label="Lose one life" @click="changeLife(-1)">−</button>
             <div><strong>{{ life }}</strong><span>LIFE</span></div>
-            <button type="button" aria-label="Gain one life" @click="life += 1">+</button>
+            <button type="button" aria-label="Gain one life" @click="changeLife(1)">+</button>
           </div>
         </div>
 
@@ -798,8 +1215,8 @@ function changeCounter(card, counter, amount) {
                   '--stack-index': index,
                   zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                 } : undefined"
-                draggable="true"
-                @dragstart="draggedCardId = card.gameId"
+                :draggable="!multiplayerMode || card.owner === 'local'"
+                @dragstart="draggedCardId = multiplayerMode && card.owner !== 'local' ? null : card.gameId"
                 @dragend="draggedCardId = null"
                 @dragover.prevent.stop
                 @drop.prevent.stop="dropOnCard(card)"
@@ -824,25 +1241,25 @@ function changeCounter(card, counter, amount) {
                   </span>
                 </button>
                 <button
-                  v-if="!entry.groupId || card.gameId === entry.mainCard.gameId"
+                  v-if="(!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                   class="face-down-toggle"
                   type="button"
                   :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
                   :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
-                  @click.stop="card.faceDown = !card.faceDown"
+                  @click.stop="toggleFaceDown(card)"
                 >
                   {{ card.faceDown ? "↑" : "↓" }}
                 </button>
-                <details class="game-card-tools">
+                <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools">
                   <summary aria-label="Card actions">•••</summary>
-                  <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
+                  <button class="tap-button" type="button" @click="toggleTapped(card)">
                     {{ card.tapped ? "Untap" : "Tap" }}
                   </button>
                   <button
                     v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
                     class="tap-button"
                     type="button"
-                    @click="card.faceDown = !card.faceDown"
+                    @click="toggleFaceDown(card)"
                   >
                     {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                   </button>
@@ -855,7 +1272,7 @@ function changeCounter(card, counter, amount) {
                     v-if="!card.faceDown && card.faces?.length > 1"
                     :id="`face-${card.gameId}`"
                     :value="card.faceIndex || 0"
-                    @change="card.faceIndex = Number($event.target.value)"
+                    @change="changeFace(card, Number($event.target.value))"
                   >
                     <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                   </select>
@@ -915,5 +1332,66 @@ function changeCounter(card, counter, amount) {
         </section>
       </section>
     </main>
+
+    <dialog ref="liveDialog" class="online-room-dialog" @cancel.prevent>
+      <div class="online-room-dialog-content">
+        <p class="player-kicker">ONLINE PLAYTEST</p>
+        <h2>Play with a friend</h2>
+        <p class="online-player-name">Playing as <strong>{{ localPlayer?.username }}</strong></p>
+
+        <template v-if="!multiplayerRoom">
+          <label for="online-deck">Your saved deck</label>
+          <select id="online-deck" v-model="liveDeckId" :disabled="!localDecks.length">
+            <option value="">Choose one of your saved decks…</option>
+            <option v-for="savedDeck in localDecks" :key="savedDeck._id" :value="savedDeck._id">
+              {{ savedDeck.name }}
+            </option>
+          </select>
+          <button type="button" :disabled="!isLiveConnected || isLiveBusy || !liveDeckId" @click="createLiveRoom">
+            {{ isLiveBusy ? "Creating…" : "Create room" }}
+          </button>
+
+          <div class="online-room-divider"><span>OR JOIN A ROOM</span></div>
+          <label for="online-room-code">Room code</label>
+          <input id="online-room-code" v-model="liveInviteCode" maxlength="8" autocomplete="off" placeholder="A1B2C3D4" />
+          <button type="button" :disabled="!isLiveConnected || isLiveBusy" @click="joinLiveRoom">
+            {{ isLiveBusy ? "Joining…" : "Join room" }}
+          </button>
+          <small v-if="!localDecks.length">Save a deck before starting an online game.</small>
+          <div v-if="recentPlayers.length" class="online-recent">
+            <span>PLAYERS YOU'VE PLAYED</span>
+            <strong v-for="player in recentPlayers" :key="player.id">{{ player.username }}</strong>
+          </div>
+          <button type="button" class="online-cancel-button" @click="closeOnlineLobby">Back to playtest</button>
+        </template>
+
+        <template v-else>
+          <div class="online-room-code">
+            <span>ROOM CODE</span>
+            <strong>{{ multiplayerRoom.code }}</strong>
+            <button type="button" @click="copyLiveRoomCode">Copy</button>
+          </div>
+          <div v-if="liveOwnPlayer && !liveOwnPlayer.deckName" class="online-opponent-deck">
+            <p>{{ liveOpponent?.username || "The host" }} is ready. Choose your deck to start.</p>
+            <label for="joiner-deck">Your saved deck</label>
+            <select id="joiner-deck" v-model="liveDeckId" :disabled="!localDecks.length">
+              <option value="">Choose one of your saved decks…</option>
+              <option v-for="savedDeck in localDecks" :key="savedDeck._id" :value="savedDeck._id">
+                {{ savedDeck.name }}
+              </option>
+            </select>
+            <button type="button" :disabled="isLiveBusy || !liveDeckId" @click="chooseLiveDeck">
+              {{ isLiveBusy ? "Starting…" : "Choose deck & start" }}
+            </button>
+          </div>
+          <p v-else-if="!liveOpponent" class="online-room-status">Waiting for an opponent to join…</p>
+          <p v-else-if="!liveOpponent.deckName" class="online-room-status">Waiting for {{ liveOpponent.username }} to choose a deck…</p>
+          <p v-else class="online-room-status">Starting the shared board…</p>
+          <button class="online-leave-button" type="button" @click="leaveLiveRoom">Leave room</button>
+        </template>
+
+        <p v-if="opponentError" class="online-room-error" role="alert">{{ opponentError }}</p>
+      </div>
+    </dialog>
   </div>
 </template>

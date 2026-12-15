@@ -1,11 +1,17 @@
 const path = require("node:path");
 require("dotenv").config({ path: path.resolve(__dirname, "../../.env") });
 
+const http = require("node:http");
 const mongoose = require("mongoose");
+const { Server } = require("socket.io");
 const app = require("./app");
+const { attachMultiplayer } = require("./multiplayer");
 const { jwtSecret } = require("./middleware/requireAuth");
 
 const port = process.env.PORT || 3000;
+const server = http.createServer(app);
+const io = new Server(server);
+attachMultiplayer(io);
 const configuredMongoUri = process.env.MONGODB_URI?.trim();
 const mongoUri =
   configuredMongoUri ||
@@ -32,7 +38,7 @@ if (process.env.NODE_ENV === "production" && jwtSecret.length < 32) {
 mongoose
   .connect(mongoUri)
   .then(() => {
-    app.listen(port, () => {
+    server.listen(port, () => {
       console.log(`ManaBench server listening on port ${port}`);
     });
   })
