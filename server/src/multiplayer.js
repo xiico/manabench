@@ -196,6 +196,7 @@ function publicState(room, viewerId) {
         typeLine: hidden ? "" : card.typeLine,
         oracleText: hidden ? "" : card.oracleText,
         faces: hidden ? [] : card.faces,
+        isToken: Boolean(card.isToken),
         faceIndex: hidden ? 0 : card.faceIndex,
         faceDown: card.faceDown,
         tapped: card.tapped,
@@ -261,6 +262,70 @@ function groupMembers(game, card) {
   return card.groupId
     ? game.cards.filter((item) => item.groupId === card.groupId)
     : [card];
+}
+
+function removeGameCard(game, card) {
+  const groupId = card.groupId;
+  const index = game.cards.indexOf(card);
+  if (index >= 0) game.cards.splice(index, 1);
+  if (!groupId) return;
+
+  const remaining = game.cards.filter((item) => item.groupId === groupId)
+    .sort((first, second) => first.groupOrder - second.groupOrder);
+  if (remaining.length < 2) {
+    for (const member of remaining) {
+      member.groupId = null;
+      member.groupOrder = null;
+    }
+    return;
+  }
+  remaining.forEach((member, order) => { member.groupOrder = order; });
+}
+
+function isScryfallImageUrl(value) {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "cards.scryfall.io";
+  } catch {
+    return false;
+  }
+}
+
+function normalizeTokenData(token) {
+  if (!token || typeof token !== "object" || Array.isArray(token) ||
+    typeof token.scryfallId !== "string" || token.scryfallId.length > 100 ||
+    typeof token.name !== "string" || !token.name.trim() || token.name.trim().length > 100 ||
+    typeof token.imageUrl !== "string" || token.imageUrl.length > 2048 || !isScryfallImageUrl(token.imageUrl) ||
+    typeof token.typeLine !== "string" || token.typeLine.length > 200 ||
+    typeof token.oracleText !== "string" || token.oracleText.length > 4000 ||
+    !Array.isArray(token.faces) || token.faces.length > 2) {
+    throw new Error("Invalid token data.");
+  }
+
+  const faces = token.faces.map((face) => {
+    if (!face || typeof face !== "object" || typeof face.name !== "string" ||
+      face.name.length > 100 || typeof face.typeLine !== "string" || face.typeLine.length > 200 ||
+      typeof face.oracleText !== "string" || face.oracleText.length > 4000 ||
+      typeof face.imageUrl !== "string" || face.imageUrl.length > 2048 || !isScryfallImageUrl(face.imageUrl)) {
+      throw new Error("Invalid token data.");
+    }
+    return {
+      name: face.name,
+      typeLine: face.typeLine,
+      oracleText: face.oracleText,
+      imageUrl: face.imageUrl
+    };
+  });
+
+  return {
+    scryfallId: token.scryfallId,
+    name: token.name.trim(),
+    imageUrl: token.imageUrl,
+    typeLine: token.typeLine,
+    oracleText: token.oracleText,
+    faces
+  };
 }
 
 function applyAction(room, userId, action) {
@@ -404,6 +469,30 @@ function applyAction(room, userId, action) {
       if (!["constructed", "commander"].includes(action.format)) throw new Error("Invalid format.");
       game.format = action.format;
       break;
+    case "create-token": {
+      if (!Number.isInteger(action.count) || action.count < 1 || action.count > 20) {
+        throw new Error("Token quantity must be between 1 and 20.");
+      }
+      const token = normalizeTokenData(action.token);
+      for (let index = 0; index < action.count; index += 1) {
+        game.cards.push({
+          ...token,
+          gameId: randomUUID(),
+          ownerId: userId,
+          controllerId: userId,
+          zone: "battlefield",
+          faceDown: false,
+          tapped: false,
+          counters: [],
+          counterDraft: "+1/+1",
+          groupId: null,
+          groupOrder: null,
+          faceIndex: 0,
+          isToken: true
+        });
+      }
+      break;
+    }
     case "move": {
       const card = findCard(game, action.gameId);
       const opponentBattlefield = action.zone === "opponent-battlefield";
@@ -432,6 +521,10 @@ function applyAction(room, userId, action) {
       }
       const destination = opponentBattlefield ? "battlefield" : action.zone;
       for (const member of movingMembers) {
+        if (member.isToken && !["battlefield", "combat"].includes(destination)) {
+          removeGameCard(game, member);
+          continue;
+        }
         member.zone = destination;
         member.controllerId = ["battlefield", "combat"].includes(destination)
           ? opponentId || userId

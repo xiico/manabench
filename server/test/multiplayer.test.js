@@ -384,3 +384,44 @@ test("turn flow only ends after cleanup", () => {
   assert.equal(room.game.flow.turnNumber, 2);
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Untap step");
 });
+
+test("players can create shared tokens that cease to exist when moved off the battlefield", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  applyAction(room, "alpha", {
+    type: "create-token",
+    count: 2,
+    token: {
+      scryfallId: "token-id",
+      name: "Goblin",
+      imageUrl: "https://cards.scryfall.io/normal/front/token.jpg",
+      typeLine: "Token Creature — Goblin",
+      oracleText: "",
+      faces: []
+    }
+  });
+
+  const tokens = room.game.cards.filter((card) => card.isToken);
+  assert.equal(tokens.length, 2);
+  assert.ok(tokens.every((card) => card.ownerId === "alpha" && card.zone === "battlefield"));
+  assert.equal(publicState(room, "bravo").game.cards.filter((card) => card.isToken).length, 2);
+
+  applyAction(room, "alpha", { type: "move", gameId: tokens[0].gameId, zone: "combat" });
+  assert.equal(room.game.cards.find((card) => card.gameId === tokens[0].gameId).zone, "combat");
+  applyAction(room, "alpha", { type: "move", gameId: tokens[0].gameId, zone: "graveyard" });
+  assert.equal(room.game.cards.some((card) => card.gameId === tokens[0].gameId), false);
+  assert.equal(room.game.cards.filter((card) => card.isToken).length, 1);
+});
+
+test("token creation rejects invalid quantities without changing the game", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  const revision = room.revision;
+
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "create-token", count: 21, token: {} }),
+    /quantity must be between 1 and 20/
+  );
+  assert.equal(room.revision, revision);
+  assert.equal(room.game.cards.some((card) => card.isToken), false);
+});

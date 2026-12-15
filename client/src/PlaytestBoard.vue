@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { io } from "socket.io-client";
-import { getPlayerDeck, getPlayerDecks, getPlayers, getRecentPlayers } from "./api";
+import { getPlayerDeck, getPlayerDecks, getPlayers, getRecentPlayers, searchCards } from "./api";
 
 const props = defineProps({
   deck: { type: Object, required: true },
@@ -16,7 +16,14 @@ const multiplayerSocket = ref(null);
 const multiplayerRoom = ref(null);
 const liveDialog = ref(null);
 const libraryActionDialog = ref(null);
+const tokenDialog = ref(null);
 const pendingLibraryAction = ref(null);
+const tokenSearchQuery = ref("");
+const tokenSearchResults = ref([]);
+const tokenSearchError = ref("");
+const tokenQuantity = ref(1);
+const isSearchingTokens = ref(false);
+const isCreatingToken = ref(false);
 const isLibraryActionBusy = ref(false);
 const liveInviteCode = ref("");
 const liveRoomCode = ref("");
@@ -598,6 +605,71 @@ async function submitLiveAction(action) {
   }
 }
 
+function openTokenDialog() {
+  tokenSearchQuery.value = "";
+  tokenSearchResults.value = [];
+  tokenSearchError.value = "";
+  tokenQuantity.value = 1;
+  tokenDialog.value?.showModal();
+}
+
+async function searchTokens() {
+  const query = tokenSearchQuery.value.trim();
+  if (!query) {
+    tokenSearchResults.value = [];
+    tokenSearchError.value = "Enter a token name or search phrase.";
+    return;
+  }
+  isSearchingTokens.value = true;
+  tokenSearchError.value = "";
+  try {
+    const response = await searchCards(`is:token ${query}`);
+    tokenSearchResults.value = response.data;
+    if (!response.data.length) tokenSearchError.value = "No tokens found. Try another search.";
+  } catch (caught) {
+    tokenSearchResults.value = [];
+    tokenSearchError.value = caught.message;
+  } finally {
+    isSearchingTokens.value = false;
+  }
+}
+
+async function createToken(card) {
+  if (isCreatingToken.value) return;
+  const count = Number(tokenQuantity.value);
+  if (!Number.isInteger(count) || count < 1 || count > 20) {
+    tokenSearchError.value = "Choose a quantity from 1 to 20.";
+    return;
+  }
+  isCreatingToken.value = true;
+  tokenSearchError.value = "";
+  const token = {
+    scryfallId: card.id,
+    name: card.name,
+    imageUrl: card.imageUrl || "",
+    typeLine: card.type_line || "",
+    oracleText: card.oracleText || "",
+    faces: card.faces || []
+  };
+  try {
+    if (isLiveGame.value) {
+      const succeeded = await submitLiveAction({ type: "create-token", token, count });
+      if (!succeeded) return;
+    } else {
+      for (let index = 0; index < count; index += 1) {
+        cardsInZones.value.push({
+          ...createGameCard(token, "local"),
+          zone: "battlefield",
+          isToken: true
+        });
+      }
+    }
+    tokenDialog.value?.close();
+  } finally {
+    isCreatingToken.value = false;
+  }
+}
+
 async function submitLiveFlowAction(type) {
   const canSubmit = ["flow-pass-priority", "flow-hold-priority"].includes(type)
     ? canPassLivePriority.value
@@ -672,6 +744,7 @@ function cancelLibraryAction() {
 function closeCardActionMenu(event) {
   const details = event.currentTarget.closest("details");
   if (!details) return;
+  if (event.type === "click" && event.target.closest?.(".counter-form, .counter-list")) return;
   if (event.type === "click" &&
     (event.target.closest?.("summary") || !event.target.closest?.("button"))) return;
   details.open = false;
@@ -913,6 +986,10 @@ function moveCard(card, zone) {
 
   for (const movedCard of groupCards) {
     removeCardFromCollections(movedCard);
+    if (movedCard.isToken && !["battlefield", "combat", "opponent-battlefield", "opponent-combat"].includes(zone)) {
+      removeCardFromGroup(movedCard);
+      continue;
+    }
     if (zone === "library") {
       delete movedCard.zone;
       library.value.push(movedCard);
@@ -1287,10 +1364,10 @@ function changeFormat(nextFormat) {
             @dragover.prevent
             @drop.prevent="dropOnZone(zone.key)"
           >
-            <header class="zone-heading">
+            <div class="zone-label">
               <h3>{{ zone.label.replace("Opponent ", "") }}</h3>
               <span>{{ zone.cards.length }}</span>
-            </header>
+            </div>
 
             <div v-if="zone.cards.length" class="opponent-zone-cards">
               <div
@@ -1328,19 +1405,20 @@ function changeFormat(nextFormat) {
                     class="game-card-face"
                     :class="{ 'is-face-down': card.faceDown }"
                     type="button"
-                    :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
+                    :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${card.isToken ? 'token ' : ''}${displayedFace(card).name || card.name}`"
                     @click="inspectCard(card)"
                   >
                     <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
                     <template v-else>
                       <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
                       <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
+                      <span v-if="card.isToken" class="game-card-token-label">TOKEN</span>
                       <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                     </template>
-                    <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                      <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
-                    </span>
                   </button>
+                  <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                    <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
+                  </span>
                   <button
                     v-if="(!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                     class="face-down-toggle"
@@ -1386,7 +1464,7 @@ function changeFormat(nextFormat) {
                         {{ destination.label }}
                       </option>
                     </select>
-                    <form class="counter-form" @submit.prevent="addCounter(card); closeCardActionMenu($event)">
+                    <form class="counter-form" @submit.prevent="addCounter(card)">
                       <label :for="`counter-${card.gameId}`">Add a counter</label>
                       <div>
                         <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
@@ -1443,10 +1521,21 @@ function changeFormat(nextFormat) {
           @dragover.prevent
           @drop.prevent="dropOnZone(zone.key)"
         >
-          <header class="zone-heading">
+          <div class="zone-label">
             <h3>{{ zone.label }}</h3>
-            <span>{{ zone.key === "library" ? library.length : zone.cards.length }}</span>
-          </header>
+            <div class="zone-label-actions">
+              <button
+                v-if="zone.key === 'battlefield'"
+                class="create-token-button"
+                type="button"
+                :disabled="!canUseLiveGameActions"
+                @click="openTokenDialog"
+              >
+                Add token
+              </button>
+              <span>{{ zone.key === "library" ? library.length : zone.cards.length }}</span>
+            </div>
+          </div>
 
           <div v-if="zone.key === 'library'" class="library-controls">
             <div class="library-stack" aria-hidden="true"><span>✳</span></div>
@@ -1504,19 +1593,20 @@ function changeFormat(nextFormat) {
                   class="game-card-face"
                   :class="{ 'is-face-down': card.faceDown }"
                   type="button"
-                  :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
+                  :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${card.isToken ? 'token ' : ''}${displayedFace(card).name || card.name}`"
                   @click="inspectCard(card)"
                 >
                   <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
                   <template v-else>
                     <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
                     <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
+                    <span v-if="card.isToken" class="game-card-token-label">TOKEN</span>
                     <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                   </template>
-                  <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                    <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
-                  </span>
                 </button>
+                <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                  <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
+                </span>
                 <button
                   v-if="(!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                   class="face-down-toggle"
@@ -1562,7 +1652,7 @@ function changeFormat(nextFormat) {
                       {{ destination.label }}
                     </option>
                   </select>
-                  <form class="counter-form" @submit.prevent="addCounter(card); closeCardActionMenu($event)">
+                  <form class="counter-form" @submit.prevent="addCounter(card)">
                     <label :for="`counter-${card.gameId}`">Add a counter</label>
                     <div>
                       <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
@@ -1649,6 +1739,43 @@ function changeFormat(nextFormat) {
           </button>
           <button type="button" class="online-cancel-button" :disabled="isLibraryActionBusy" @click="cancelLibraryAction">Cancel</button>
         </div>
+      </div>
+    </dialog>
+
+    <dialog
+      ref="tokenDialog"
+      class="online-room-dialog token-dialog"
+      aria-labelledby="token-dialog-title"
+      @cancel.prevent="tokenDialog?.close()"
+    >
+      <div class="online-room-dialog-content">
+        <p class="player-kicker">PLAYTEST TOOL</p>
+        <h2 id="token-dialog-title">Add a token</h2>
+        <form class="token-search-form" @submit.prevent="searchTokens">
+          <label class="sr-only" for="token-search">Search tokens</label>
+          <input id="token-search" v-model="tokenSearchQuery" maxlength="180" placeholder="Search token names…" />
+          <button type="submit" :disabled="isSearchingTokens || !tokenSearchQuery.trim()">
+            {{ isSearchingTokens ? "Searching…" : "Search" }}
+          </button>
+        </form>
+        <label for="token-quantity">Quantity (1–20)</label>
+        <input id="token-quantity" v-model.number="tokenQuantity" type="number" min="1" max="20" step="1" :disabled="isCreatingToken" />
+        <p v-if="tokenSearchError" class="token-search-error" role="status">{{ tokenSearchError }}</p>
+        <p v-else-if="!tokenSearchResults.length" class="token-search-hint">Search by token name or type.</p>
+        <div v-if="tokenSearchResults.length" class="token-search-results" aria-label="Token search results">
+          <div v-for="card in tokenSearchResults" :key="card.id" class="token-search-result">
+            <img v-if="card.imageUrl" :src="card.imageUrl" :alt="card.name" loading="lazy" />
+            <span v-else class="token-search-placeholder" aria-hidden="true">✳</span>
+            <div>
+              <strong>{{ card.name }}</strong>
+              <small>{{ card.type_line }}</small>
+            </div>
+            <button type="button" :disabled="isCreatingToken" :aria-label="`Add ${card.name} token`" @click="createToken(card)">
+              {{ isCreatingToken ? "Adding…" : "Add" }}
+            </button>
+          </div>
+        </div>
+        <button type="button" class="online-cancel-button" :disabled="isCreatingToken" @click="tokenDialog?.close()">Cancel</button>
       </div>
     </dialog>
 
