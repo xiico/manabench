@@ -199,6 +199,7 @@ h1 span { color: var(--accent); }
 .preview-close { position: absolute; top: 3px; right: 3px; width: 23px; height: 23px; border: 1px solid #a5b88a; border-radius: 50%; color: #fff; background: #101712e8; font-size: 17px; line-height: 1; cursor: pointer; }
 .preview-empty { margin: auto; color: #93a08a; font-size: 9px; text-align: center; }
 .local-player-info { grid-area: 5 / 1; display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+.local-deck-select { width: 100%; min-width: 0; padding: 4px; border: 1px solid #3d4c40; border-radius: 4px; color: #d8ddcf; background: #111a14; font-size: 8px; }
 .zone-hand { grid-area: 7 / 2; border-color: #a7ba8970; background: #111b15a8; }
 .zone-hand .zone-cards { justify-content: center; }
 .game-table.commander-format { grid-template-columns: minmax(76px, .62fr) minmax(0, 3fr) minmax(112px, .4fr) minmax(76px, .62fr); }
@@ -242,7 +243,7 @@ h1 span { color: var(--accent); }
 .card-group.is-card-group .game-card:hover, .card-group.is-card-group .game-card:focus-within { z-index: 999 !important; }
 .is-grouped-card .game-card-tools { top: 4px; right: 3px; }
 .is-grouped-card .game-card-tools summary { width: 14px; height: 14px; font-size: 8px; line-height: 11px; }
-.game-card-face { position: relative; display: block; width: 100%; overflow: hidden; padding: 0; aspect-ratio: .715; border: 1px solid #b7c19d80; border-radius: 6px; background: #202a21; box-shadow: 0 3px 9px #0008; cursor: pointer; }
+.game-card-face { position: relative; display: block; width: 100%; overflow: hidden; padding: 0; aspect-ratio: .715; border: 1px solid #b7c19d80; border-radius: 6px; background: #202a21; box-shadow: 0 3px 9px #0008; cursor: pointer; transition: transform .16s ease, filter .16s ease; }
 .game-card-face:hover { border-color: var(--accent); box-shadow: 0 0 0 2px #c6e47b55, 0 5px 13px #000a; }
 .face-down-card-back, .preview-card-back { display: grid; place-items: center; border: 1px solid #a9b88e99; color: var(--accent); background: repeating-linear-gradient(45deg, #263725, #263725 4px, #1d2b1f 4px, #1d2b1f 8px); }
 .face-down-card-back { width: 100%; height: 100%; font-size: clamp(12px, 2vw, 22px); }
@@ -250,7 +251,7 @@ h1 span { color: var(--accent); }
 .game-card-image { display: block; width: 100%; height: 100%; object-fit: contain; }
 .game-card-placeholder { width: 100%; height: 100%; display: grid; place-items: center; color: var(--accent); background: #2b382f; }
 .game-card-name { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 12px 4px 4px; color: #fff; background: linear-gradient(transparent, #090d0bea); font-size: 7px; line-height: 1.2; text-align: left; text-overflow: ellipsis; }
-.game-card-tapped .game-card-face { border-color: #d5ef92; filter: saturate(.72); }
+.game-card-tapped .game-card-face { transform: rotate(90deg); border-color: #d5ef92; filter: saturate(.72); }
 .counter-chips { position: absolute; top: 3px; left: 3px; display: flex; flex-direction: column; gap: 2px; }
 .counter-chips span { max-width: 82px; overflow: hidden; padding: 2px 4px; border: 1px solid #d7ed9f99; border-radius: 9px; color: #f0ffc7; background: #10180de8; font-family: "DM Mono", monospace; font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
 .game-card-tools { position: absolute; z-index: 5; top: 3px; right: 3px; opacity: 0; pointer-events: none; transition: opacity .12s; }

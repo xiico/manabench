@@ -4,6 +4,8 @@ import { getPlayerDeck, getPlayerDecks, getPlayers } from "./api";
 
 const props = defineProps({
   deck: { type: Object, required: true },
+  localDecks: { type: Array, default: () => [] },
+  localPlayer: { type: Object, default: null },
   isAuthenticated: { type: Boolean, default: false }
 });
 
@@ -90,6 +92,8 @@ const initialDeckState = createDeckState(props.deck.cards);
 const library = ref(initialDeckState.library);
 const opponentLibrary = ref([]);
 const cardsInZones = ref(initialDeckState.commanderCards);
+const localDeck = ref(props.deck);
+const selectedLocalDeckId = ref(props.deck.id || "");
 const life = ref(20);
 const draggedCardId = ref(null);
 const groupSelection = ref(null);
@@ -101,6 +105,7 @@ const opponentDecks = ref([]);
 const selectedOpponentDeckId = ref("");
 const opponentDeck = ref(null);
 const format = ref(initialDeckState.commanderCards.length ? "commander" : "constructed");
+const isLoadingLocalDeck = ref(false);
 const isLoadingOpponents = ref(false);
 const isLoadingOpponentDecks = ref(false);
 const isLoadingOpponentDeck = ref(false);
@@ -123,15 +128,24 @@ const availableZoneDefinitions = computed(() => zoneDefinitions.filter((zone) =>
 const opponentZones = computed(() => zones.value.filter((zone) =>
   zone.key.startsWith("opponent-") && (zone.key !== "opponent-command" || showCommanderZones.value)
 ));
-const selectedOpponent = computed(() => opponentPlayers.value.find((player) => player.id === selectedOpponentId.value));
+const localDeckOptions = computed(() => props.localDecks.map((deck) => ({
+  id: deck._id,
+  name: deck.name,
+  ownerId: deck.ownerId || props.localPlayer?.id,
+  ownerUsername: props.localPlayer?.username
+})));
+const playtestDecks = computed(() => [...localDeckOptions.value, ...opponentDecks.value]);
+const selectedOpponent = computed(() =>
+  opponentPlayers.value.find((player) => player.id === selectedOpponentId.value)
+);
 const selectedGroupCard = computed(() => cardsInZones.value.find((card) => card.gameId === groupSelection.value));
 
 onMounted(loadOpponentPlayers);
 
-function removeOpponentCards() {
-  const removedCards = cardsInZones.value.filter((card) => card.owner === "opponent");
+function removePlayerCards(owner) {
+  const removedCards = cardsInZones.value.filter((card) => card.owner === owner);
   const removedGroupIds = new Set(removedCards.map((card) => card.groupId).filter(Boolean));
-  cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== "opponent");
+  cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== owner);
 
   for (const groupId of removedGroupIds) {
     const remainingCards = cardsInZones.value.filter((card) => card.groupId === groupId);
@@ -141,6 +155,43 @@ function removeOpponentCards() {
     }
   }
   if (removedCards.some((card) => card.gameId === groupSelection.value)) groupSelection.value = null;
+}
+
+async function selectLocalDeck(deckId) {
+  if (deckId && deckId === selectedOpponentDeckId.value) {
+    opponentError.value = "Each player must choose a different deck.";
+    return;
+  }
+
+  selectedLocalDeckId.value = deckId;
+  localDeck.value = null;
+  library.value = [];
+  removePlayerCards("local");
+  isLoadingLocalDeck.value = false;
+  opponentError.value = "";
+  if (!deckId) return;
+
+  isLoadingLocalDeck.value = true;
+  try {
+    const deckOption = playtestDecks.value.find((option) => option.id === deckId);
+    if (!deckOption?.ownerId) {
+      opponentError.value = "That deck is no longer available for the selected players.";
+      return;
+    }
+    const deck = await getPlayerDeck(deckOption.ownerId, deckId);
+    if (selectedLocalDeckId.value !== deckId) return;
+    localDeck.value = deck;
+    const deckState = createDeckState(deck.cards);
+    library.value = deckState.library;
+    cardsInZones.value.push(...deckState.commanderCards);
+    if (deckState.commanderCards.length) format.value = "commander";
+  } catch (caught) {
+    if (selectedLocalDeckId.value === deckId) {
+      opponentError.value = `Couldn't load your deck: ${caught.message}`;
+    }
+  } finally {
+    if (selectedLocalDeckId.value === deckId) isLoadingLocalDeck.value = false;
+  }
 }
 
 async function loadOpponentPlayers() {
@@ -157,21 +208,48 @@ async function loadOpponentPlayers() {
 }
 
 async function selectOpponent(playerId) {
+  const previousOpponentId = selectedOpponentId.value;
+  const localDeckIsOwn = localDeckOptions.value.some((deckOption) =>
+    deckOption.id === selectedLocalDeckId.value
+  );
+  const selectedLocalDeckOption = playtestDecks.value.find((deckOption) =>
+    deckOption.id === selectedLocalDeckId.value
+  );
+
   selectedOpponentId.value = playerId;
   opponentDecks.value = [];
   selectedOpponentDeckId.value = "";
   opponentDeck.value = null;
   opponentLibrary.value = [];
-  removeOpponentCards();
+  removePlayerCards("opponent");
   isLoadingOpponentDecks.value = false;
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
+
+  if (
+    selectedLocalDeckId.value &&
+    !localDeckIsOwn &&
+    selectedLocalDeckOption?.ownerId !== playerId &&
+    previousOpponentId !== playerId
+  ) {
+    selectedLocalDeckId.value = "";
+    localDeck.value = null;
+    library.value = [];
+    removePlayerCards("local");
+  }
   if (!playerId) return;
 
   isLoadingOpponentDecks.value = true;
   try {
     const decks = await getPlayerDecks(playerId);
-    if (selectedOpponentId.value === playerId) opponentDecks.value = decks;
+    if (selectedOpponentId.value === playerId) {
+      const player = opponentPlayers.value.find((item) => item.id === playerId);
+      opponentDecks.value = decks.map((deck) => ({
+        ...deck,
+        ownerId: playerId,
+        ownerUsername: player?.username
+      }));
+    }
   } catch (caught) {
     if (selectedOpponentId.value === playerId) {
       opponentError.value = `Couldn't load this player's decks: ${caught.message}`;
@@ -182,35 +260,42 @@ async function selectOpponent(playerId) {
 }
 
 function selectOpponentDeck(deckId) {
+  if (deckId && deckId === selectedLocalDeckId.value) {
+    opponentError.value = "Each player must choose a different deck.";
+    return;
+  }
   selectedOpponentDeckId.value = deckId;
   opponentDeck.value = null;
   opponentLibrary.value = [];
-  removeOpponentCards();
+  removePlayerCards("opponent");
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
 }
 
 async function loadOpponentDeck() {
-  const playerId = selectedOpponentId.value;
   const deckId = selectedOpponentDeckId.value;
-  if (!playerId || !deckId) return;
+  const deckOption = playtestDecks.value.find((option) => option.id === deckId);
+  if (!deckId || !deckOption?.ownerId) {
+    opponentError.value = "Choose a deck owned by you or the selected opponent.";
+    return;
+  }
 
   isLoadingOpponentDeck.value = true;
   opponentError.value = "";
   try {
-    const deck = await getPlayerDeck(playerId, deckId);
-    if (selectedOpponentId.value !== playerId || selectedOpponentDeckId.value !== deckId) return;
+    const deck = await getPlayerDeck(deckOption.ownerId, deckId);
+    if (selectedOpponentDeckId.value !== deckId) return;
     opponentDeck.value = deck;
     const deckState = createDeckState(deck.cards, "opponent");
     opponentLibrary.value = deckState.library;
     cardsInZones.value.push(...deckState.commanderCards);
     if (deckState.commanderCards.length) format.value = "commander";
   } catch (caught) {
-    if (selectedOpponentId.value === playerId && selectedOpponentDeckId.value === deckId) {
+    if (selectedOpponentDeckId.value === deckId) {
       opponentError.value = `Couldn't load this deck: ${caught.message}`;
     }
   } finally {
-    if (selectedOpponentId.value === playerId && selectedOpponentDeckId.value === deckId) {
+    if (selectedOpponentDeckId.value === deckId) {
       isLoadingOpponentDeck.value = false;
     }
   }
@@ -382,7 +467,15 @@ function dropOnCard(card) {
 }
 
 function ungroupCard(card, event) {
-  removeCardFromGroup(card);
+  const groupMembers = getGroupMembers(card);
+  if (groupMembers[0] === card) {
+    for (const member of groupMembers) {
+      member.groupId = null;
+      member.groupOrder = null;
+    }
+  } else {
+    removeCardFromGroup(card);
+  }
   event.currentTarget.closest("details").open = false;
 }
 
@@ -431,7 +524,7 @@ function changeCounter(card, counter, amount) {
       <button class="back-to-deck" type="button" @click="$emit('exit')">← Deck builder</button>
       <div class="playtest-title">
         <span>LOCAL PLAYTEST · LOCAL ONLY</span>
-        <strong>{{ deck.name }}</strong>
+        <strong>{{ localDeck?.name || "No local deck loaded" }}</strong>
       </div>
     </div>
     <p v-if="selectedGroupCard" class="sr-only" role="status">
@@ -459,19 +552,24 @@ function changeCounter(card, counter, amount) {
               <option v-for="player in opponentPlayers" :key="player.id" :value="player.id">{{ player.username }}</option>
             </select>
             <select
-              v-if="selectedOpponentId"
               aria-label="Choose opponent deck"
               :value="selectedOpponentDeckId"
-              :disabled="isLoadingOpponentDecks || !opponentDecks.length"
+              :disabled="!isAuthenticated || isLoadingOpponentDecks || !playtestDecks.length"
               @change="selectOpponentDeck($event.target.value)"
             >
               <option value="">
-                {{ isLoadingOpponentDecks ? "Loading decks…" : opponentDecks.length ? "Choose a deck…" : "No decks available" }}
+                {{ !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks ? "Loading decks…" : playtestDecks.length ? "Choose a deck…" : selectedOpponentId ? "No saved decks" : "Choose an opponent first" }}
               </option>
-              <option v-for="deckOption in opponentDecks" :key="deckOption.id" :value="deckOption.id">{{ deckOption.name }}</option>
+              <option
+                v-for="deckOption in playtestDecks"
+                :key="deckOption.id"
+                :value="deckOption.id"
+                :disabled="deckOption.id === selectedLocalDeckId"
+              >
+                {{ deckOption.name }} · {{ deckOption.ownerUsername }}
+              </option>
             </select>
             <button
-              v-if="selectedOpponentId"
               type="button"
               :disabled="!selectedOpponentDeckId || isLoadingOpponentDeck || opponentDeck?.id === selectedOpponentDeckId"
               @click="loadOpponentDeck"
@@ -626,6 +724,25 @@ function changeCounter(card, counter, amount) {
         <div class="local-player-info">
           <div class="local-avatar" aria-hidden="true">M</div>
           <div class="local-player-name"><span>YOUR SIDE</span><strong>Local player</strong></div>
+          <select
+            class="local-deck-select"
+            aria-label="Choose your deck"
+            :value="selectedLocalDeckId"
+            :disabled="!isAuthenticated || isLoadingOpponentDecks || isLoadingLocalDeck || !playtestDecks.length"
+            @change="selectLocalDeck($event.target.value)"
+          >
+            <option value="">
+              {{ !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks || isLoadingLocalDeck ? "Loading…" : playtestDecks.length ? "Choose your deck…" : selectedOpponentId ? "No saved decks" : "Choose an opponent first" }}
+            </option>
+            <option
+              v-for="deckOption in playtestDecks"
+              :key="deckOption.id"
+              :value="deckOption.id"
+              :disabled="deckOption.id === selectedOpponentDeckId"
+            >
+              {{ deckOption.name }} · {{ deckOption.ownerUsername }}
+            </option>
+          </select>
           <div class="life-tracker" aria-label="Life total">
             <button type="button" aria-label="Lose one life" @click="life -= 1">−</button>
             <div><strong>{{ life }}</strong><span>LIFE</span></div>
