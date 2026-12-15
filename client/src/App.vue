@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { getDeck, getDecks, saveDeck, searchCards } from "./api";
 
 const query = ref("");
@@ -12,6 +12,8 @@ const isSearching = ref(false);
 const isSaving = ref(false);
 const notice = ref("");
 const error = ref("");
+const previewCard = ref(null);
+const previewDialog = ref(null);
 
 const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
 const uniqueCards = computed(() => cards.value.length);
@@ -56,6 +58,16 @@ function addCard(card) {
     typeLine: card.type_line || "",
     quantity: 1
   });
+}
+
+function showCardPreview(card) {
+  if (!card.imageUrl) return;
+  previewCard.value = card;
+  nextTick(() => previewDialog.value?.showModal());
+}
+
+function closeCardPreview() {
+  previewDialog.value?.close();
 }
 
 function changeQuantity(card, amount) {
@@ -176,7 +188,15 @@ async function saveCurrentDeck() {
           </div>
           <ul v-else class="result-list">
             <li v-for="card in results" :key="card.id" class="result-card">
-              <img v-if="card.imageUrl" :src="card.imageUrl" :alt="card.name" loading="lazy" />
+              <button
+                v-if="card.imageUrl"
+                class="card-image-button"
+                type="button"
+                :aria-label="`Show a larger image of ${card.name}`"
+                @click="showCardPreview(card)"
+              >
+                <img :src="card.imageUrl" :alt="''" loading="lazy" />
+              </button>
               <div v-else class="card-placeholder" aria-hidden="true">✳</div>
               <div class="result-info">
                 <strong>{{ card.name }}</strong>
@@ -223,7 +243,15 @@ async function saveCurrentDeck() {
           <ul v-else class="deck-list">
             <li v-for="card in cards" :key="card.scryfallId" class="deck-card">
               <div class="deck-card-thumb">
-                <img v-if="card.imageUrl" :src="card.imageUrl" :alt="''" loading="lazy" />
+                <button
+                  v-if="card.imageUrl"
+                  class="card-image-button"
+                  type="button"
+                  :aria-label="`Show a larger image of ${card.name}`"
+                  @click="showCardPreview(card)"
+                >
+                  <img :src="card.imageUrl" :alt="''" loading="lazy" />
+                </button>
                 <span v-else aria-hidden="true">✳</span>
               </div>
               <div class="deck-card-info">
@@ -249,6 +277,18 @@ async function saveCurrentDeck() {
 
       <div v-if="error" class="feedback feedback-error" role="alert">{{ error }}</div>
       <div v-else-if="notice" class="feedback feedback-notice" role="status">{{ notice }}</div>
+
+      <dialog
+        v-if="previewCard"
+        ref="previewDialog"
+        class="card-preview-dialog"
+        :aria-label="`Card preview: ${previewCard.name}`"
+        @click.self="closeCardPreview"
+        @close="previewCard = null"
+      >
+        <button class="card-preview-close" type="button" aria-label="Close card preview" @click="closeCardPreview">×</button>
+        <img :src="previewCard.imageUrl" :alt="previewCard.name" />
+      </dialog>
     </main>
 
     <footer class="footer">

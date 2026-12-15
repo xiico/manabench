@@ -57,7 +57,11 @@ h1 span { color: var(--accent); }
 .results-meta { display: flex; justify-content: space-between; padding: 12px 22px 9px; border-top: 1px solid #26332a; color: #7f8e81; font-family: "DM Mono", monospace; font-size: 9px; }
 .result-list, .deck-list { margin: 0; padding: 0; list-style: none; }
 .result-card { min-height: 75px; display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-top: 1px solid #26332a; }
-.result-card > img, .card-placeholder { width: 40px; height: 55px; flex: 0 0 auto; border-radius: 3px; object-fit: cover; background: #2b382f; }
+.result-card .card-image-button, .card-placeholder { width: 40px; height: 55px; flex: 0 0 auto; border-radius: 3px; background: #2b382f; }
+.card-image-button { display: block; overflow: hidden; padding: 0; border: 0; line-height: 0; }
+.card-image-button:hover { filter: brightness(1.12); }
+.card-image-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card-image-button img { width: 100%; height: 100%; object-fit: cover; }
 .card-placeholder { display: grid; place-items: center; color: var(--accent); }
 .result-info, .deck-card-info { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 3px; }
 .result-info strong, .deck-card-info strong { overflow: hidden; color: #e7e5d9; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -92,7 +96,7 @@ h1 span { color: var(--accent); }
 .deck-empty p { max-width: 220px; margin: 7px 0 0; color: #79877c; font-size: 10px; line-height: 1.6; }
 .deck-card { min-height: 62px; display: flex; align-items: center; gap: 10px; padding: 8px 20px; border-top: 1px solid #26332a; }
 .deck-card-thumb { width: 29px; height: 40px; display: grid; flex: 0 0 auto; place-items: center; overflow: hidden; border-radius: 3px; color: var(--accent); background: #2b382f; font-size: 12px; }
-.deck-card-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.deck-card-thumb .card-image-button { width: 100%; height: 100%; }
 .quantity-control { display: flex; align-items: center; gap: 9px; }
 .quantity-control button { width: 22px; height: 22px; border: 1px solid #3d4b3e; border-radius: 4px; color: #b4c29f; background: transparent; font-size: 15px; line-height: 1; }
 .quantity-control button:hover { border-color: var(--accent); color: var(--accent); }
@@ -105,6 +109,11 @@ h1 span { color: var(--accent); }
 .feedback { margin: 14px 0 0; padding: 11px 14px; border: 1px solid; border-radius: 5px; font-size: 11px; }
 .feedback-error { border-color: #784d42; color: #f0a996; background: #341f1b; }
 .feedback-notice { border-color: #45553d; color: #c6e47b; background: #1b281b; }
+.card-preview-dialog { position: relative; max-width: min(90vw, 488px); max-height: 90vh; overflow: visible; padding: 0; border: 0; border-radius: 10px; color: inherit; background: transparent; }
+.card-preview-dialog::backdrop { background: #050906d9; backdrop-filter: blur(2px); }
+.card-preview-dialog > img { display: block; max-width: 90vw; max-height: 90vh; border-radius: 10px; box-shadow: 0 18px 70px #000a; }
+.card-preview-close { position: absolute; z-index: 1; top: 10px; right: 10px; width: 34px; height: 34px; border: 1px solid #ffffff80; border-radius: 50%; color: #fff; background: #101712d9; font-size: 24px; line-height: 1; }
+.card-preview-close:hover { background: #2b382f; }
 .footer { display: flex; justify-content: space-between; padding: 23px 0 30px; color: #68766b; font-size: 10px; }
 .footer a { color: #9bac8d; text-decoration: none; }
 .footer a:hover { color: var(--accent); }
