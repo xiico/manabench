@@ -26,11 +26,14 @@ const zoneDefinitions = [
 ];
 
 let nextCardId = 0;
+let nextCardGroupId = 0;
 function createGameCard(card, owner) {
   return {
     ...card,
     gameId: `${card.scryfallId}-${nextCardId++}`,
     owner,
+    groupId: null,
+    groupOrder: null,
     faceIndex: card.faceIndex || 0,
     faceDown: false,
     tapped: false,
@@ -56,12 +59,40 @@ function createDeckState(cards, owner = "local") {
   return { library: shuffleCards(libraryCards), commanderCards };
 }
 
+function groupZoneCards(cards) {
+  const entries = [];
+  const groupedEntries = new Map();
+  for (const card of cards) {
+    if (!card.groupId) {
+      entries.push({ key: card.gameId, groupId: null, cards: [card], mainCard: card, displayCards: [card] });
+      continue;
+    }
+
+    let entry = groupedEntries.get(card.groupId);
+    if (!entry) {
+      entry = { key: card.groupId, groupId: card.groupId, cards: [] };
+      groupedEntries.set(card.groupId, entry);
+      entries.push(entry);
+    }
+    entry.cards.push(card);
+  }
+  for (const entry of entries) {
+    if (entry.groupId) {
+      entry.cards.sort((first, second) => first.groupOrder - second.groupOrder);
+      entry.mainCard = entry.cards[0];
+      entry.displayCards = [...entry.cards.slice(1), entry.mainCard];
+    }
+  }
+  return entries;
+}
+
 const initialDeckState = createDeckState(props.deck.cards);
 const library = ref(initialDeckState.library);
 const opponentLibrary = ref([]);
 const cardsInZones = ref(initialDeckState.commanderCards);
 const life = ref(20);
 const draggedCardId = ref(null);
+const groupSelection = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
 const opponentPlayers = ref([]);
@@ -77,7 +108,8 @@ const opponentError = ref("");
 
 const zones = computed(() => zoneDefinitions.map((zone) => ({
   ...zone,
-  cards: cardsInZones.value.filter((card) => card.zone === zone.key)
+  cards: cardsInZones.value.filter((card) => card.zone === zone.key),
+  entries: groupZoneCards(cardsInZones.value.filter((card) => card.zone === zone.key))
 })));
 const showCommanderZones = computed(() => format.value === "commander" || cardsInZones.value.some((card) =>
   card.zone === "command" || card.zone === "opponent-command"
@@ -92,8 +124,24 @@ const opponentZones = computed(() => zones.value.filter((zone) =>
   zone.key.startsWith("opponent-") && (zone.key !== "opponent-command" || showCommanderZones.value)
 ));
 const selectedOpponent = computed(() => opponentPlayers.value.find((player) => player.id === selectedOpponentId.value));
+const selectedGroupCard = computed(() => cardsInZones.value.find((card) => card.gameId === groupSelection.value));
 
 onMounted(loadOpponentPlayers);
+
+function removeOpponentCards() {
+  const removedCards = cardsInZones.value.filter((card) => card.owner === "opponent");
+  const removedGroupIds = new Set(removedCards.map((card) => card.groupId).filter(Boolean));
+  cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== "opponent");
+
+  for (const groupId of removedGroupIds) {
+    const remainingCards = cardsInZones.value.filter((card) => card.groupId === groupId);
+    if (remainingCards.length === 1) {
+      remainingCards[0].groupId = null;
+      remainingCards[0].groupOrder = null;
+    }
+  }
+  if (removedCards.some((card) => card.gameId === groupSelection.value)) groupSelection.value = null;
+}
 
 async function loadOpponentPlayers() {
   if (!props.isAuthenticated) return;
@@ -114,7 +162,7 @@ async function selectOpponent(playerId) {
   selectedOpponentDeckId.value = "";
   opponentDeck.value = null;
   opponentLibrary.value = [];
-  cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== "opponent");
+  removeOpponentCards();
   isLoadingOpponentDecks.value = false;
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
@@ -137,7 +185,7 @@ function selectOpponentDeck(deckId) {
   selectedOpponentDeckId.value = deckId;
   opponentDeck.value = null;
   opponentLibrary.value = [];
-  cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== "opponent");
+  removeOpponentCards();
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
 }
@@ -185,10 +233,13 @@ function displayedFace(card) {
 }
 
 function drawCard(destination = "hand", source = library) {
-  const card = source.value.pop();
+  const card = source.value.at(-1);
   if (!card) return;
-  card.zone = destination;
-  cardsInZones.value.push(card);
+  for (const groupCard of getGroupMembers(card)) {
+    removeCardFromCollections(groupCard);
+    groupCard.zone = destination;
+    cardsInZones.value.push(groupCard);
+  }
 }
 
 function drawStartingHand() {
@@ -232,22 +283,107 @@ function millOpponentCard() {
 }
 
 function moveCard(card, zone) {
-  const index = cardsInZones.value.findIndex((item) => item.gameId === card.gameId);
-  if (index < 0) return;
-  const [movedCard] = cardsInZones.value.splice(index, 1);
-  if (zone === "library") {
-    delete movedCard.zone;
-    library.value.push(movedCard);
-    return;
+  if (!cardsInZones.value.includes(card)) return;
+  const groupCards = getGroupMembers(card);
+  if (groupCards.includes(groupSelection.value)) groupSelection.value = null;
+
+  for (const movedCard of groupCards) {
+    removeCardFromCollections(movedCard);
+    if (zone === "library") {
+      delete movedCard.zone;
+      library.value.push(movedCard);
+    } else {
+      movedCard.zone = zone;
+      cardsInZones.value.push(movedCard);
+    }
   }
-  movedCard.zone = zone;
-  cardsInZones.value.push(movedCard);
+}
+
+function getGroupMembers(card) {
+  if (!card.groupId) return [card];
+  return [cardsInZones.value, library.value, opponentLibrary.value]
+    .flat()
+    .filter((item) => item.groupId === card.groupId)
+    .sort((first, second) => first.groupOrder - second.groupOrder);
+}
+
+function removeCardFromCollections(card) {
+  for (const collection of [cardsInZones.value, library.value, opponentLibrary.value]) {
+    const index = collection.indexOf(card);
+    if (index >= 0) collection.splice(index, 1);
+  }
 }
 
 function dropOnZone(zone) {
   const card = cardsInZones.value.find((item) => item.gameId === draggedCardId.value);
   if (card) moveCard(card, zone);
   draggedCardId.value = null;
+}
+
+function removeCardFromGroup(card) {
+  if (!card.groupId) return;
+  const groupId = card.groupId;
+  card.groupId = null;
+  card.groupOrder = null;
+  const remainingCards = cardsInZones.value.filter((item) => item.groupId === groupId);
+  if (remainingCards.length === 1) {
+    remainingCards[0].groupId = null;
+    remainingCards[0].groupOrder = null;
+  }
+}
+
+function groupCards(firstId, secondId) {
+  if (!firstId || firstId === secondId) return;
+  const firstCard = cardsInZones.value.find((card) => card.gameId === firstId);
+  const secondCard = cardsInZones.value.find((card) => card.gameId === secondId);
+  if (!firstCard || !secondCard) {
+    groupSelection.value = null;
+    return;
+  }
+  if (firstCard.groupId && firstCard.groupId === secondCard.groupId && firstCard.zone === secondCard.zone) {
+    groupSelection.value = null;
+    return;
+  }
+
+  removeCardFromGroup(firstCard);
+  firstCard.zone = secondCard.zone;
+  let groupId = secondCard.groupId;
+  if (!groupId) {
+    groupId = `card-group-${nextCardGroupId++}`;
+    secondCard.groupId = groupId;
+    secondCard.groupOrder = 0;
+  } else {
+    const groupCards = cardsInZones.value.filter((card) => card.groupId === groupId);
+    firstCard.groupOrder = Math.max(...groupCards.map((card) => card.groupOrder)) + 1;
+  }
+  firstCard.groupId = groupId;
+  if (firstCard.groupOrder === null) firstCard.groupOrder = 1;
+  groupSelection.value = null;
+}
+
+function selectCardForGrouping(card, event) {
+  if (groupSelection.value === card.gameId) {
+    groupSelection.value = null;
+    event.currentTarget.closest("details").open = false;
+    return;
+  }
+  if (!groupSelection.value) {
+    groupSelection.value = card.gameId;
+    event.currentTarget.closest("details").open = false;
+    return;
+  }
+  groupCards(groupSelection.value, card.gameId);
+  event.currentTarget.closest("details").open = false;
+}
+
+function dropOnCard(card) {
+  groupCards(draggedCardId.value, card.gameId);
+  draggedCardId.value = null;
+}
+
+function ungroupCard(card, event) {
+  removeCardFromGroup(card);
+  event.currentTarget.closest("details").open = false;
 }
 
 function clearFocusedCard(card) {
@@ -298,6 +434,9 @@ function changeCounter(card, counter, amount) {
         <strong>{{ deck.name }}</strong>
       </div>
     </div>
+    <p v-if="selectedGroupCard" class="sr-only" role="status">
+      {{ selectedGroupCard.name }} selected. Choose another card's group action, or cancel from this card's action menu.
+    </p>
 
     <main class="game-table" :class="{ 'commander-format': showCommanderZones }">
       <section class="opponent-half" aria-label="Remote player area">
@@ -377,72 +516,106 @@ function changeCounter(card, counter, amount) {
             </header>
 
             <div v-if="zone.cards.length" class="opponent-zone-cards">
-              <article
-                v-for="card in zone.cards"
-                :key="card.gameId"
-                class="game-card opponent-game-card"
-                :class="{ 'game-card-tapped': card.tapped }"
-                draggable="true"
-                @dragstart="draggedCardId = card.gameId"
-                @dragend="draggedCardId = null"
-                @mouseenter="hoverCard(card)"
-                @mouseleave="clearFocusedCard(card)"
+              <div
+                v-for="entry in zone.entries"
+                :key="entry.key"
+                class="card-group"
+                :class="{ 'is-card-group': entry.groupId }"
+                :role="entry.groupId ? 'group' : null"
+                :aria-label="entry.groupId ? `${entry.cards.length} grouped cards` : undefined"
+                :style="entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : undefined"
               >
-                <button
-                  class="game-card-face"
-                  :class="{ 'is-face-down': card.faceDown }"
-                  type="button"
-                  :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
-                  @click="inspectCard(card)"
+                <article
+                  v-for="(card, index) in entry.displayCards"
+                  :key="card.gameId"
+                  class="game-card opponent-game-card"
+                  :class="{
+                    'game-card-tapped': card.tapped,
+                    'is-group-selected': groupSelection === card.gameId,
+                    'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
+                    'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId
+                  }"
+                  :style="entry.groupId ? {
+                    '--stack-index': index,
+                    zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
+                  } : undefined"
+                  draggable="true"
+                  @dragstart="draggedCardId = card.gameId"
+                  @dragend="draggedCardId = null"
+                  @dragover.prevent.stop
+                  @drop.prevent.stop="dropOnCard(card)"
+                  @mouseenter="hoverCard(card)"
+                  @mouseleave="clearFocusedCard(card)"
                 >
-                  <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
-                  <template v-else>
-                    <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
-                    <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
-                    <span class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
-                  </template>
-                  <span v-if="card.counters.length" class="counter-chips">
-                    <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
-                  </span>
-                </button>
-                <button
-                  class="face-down-toggle"
-                  type="button"
-                  :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
-                  :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
-                  @click.stop="card.faceDown = !card.faceDown"
-                >
-                  {{ card.faceDown ? "↑" : "↓" }}
-                </button>
-                <details class="game-card-tools">
-                  <summary aria-label="Opponent card actions">•••</summary>
-                  <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
-                    {{ card.tapped ? "Untap" : "Tap" }}
-                  </button>
-                  <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
-                  <select
-                    v-if="!card.faceDown && card.faces?.length > 1"
-                    :id="`face-${card.gameId}`"
-                    :value="card.faceIndex || 0"
-                    @change="card.faceIndex = Number($event.target.value)"
+                  <button
+                    class="game-card-face"
+                    :class="{ 'is-face-down': card.faceDown }"
+                    type="button"
+                    :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
+                    @click="inspectCard(card)"
                   >
-                    <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
-                  </select>
-                  <label :for="`move-${card.gameId}`">Move to</label>
-                  <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
-                    <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
-                      {{ destination.label }}
-                    </option>
-                  </select>
-                  <form class="counter-form" @submit.prevent="addCounter(card)">
-                    <label :for="`counter-${card.gameId}`">Add a counter</label>
-                    <div>
-                      <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
-                      <button type="submit">Add</button>
-                    </div>
-                  </form>
-                </details>
-              </article>
+                    <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
+                    <template v-else>
+                      <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
+                      <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
+                      <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
+                    </template>
+                    <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                      <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
+                    </span>
+                  </button>
+                  <button
+                    v-if="!entry.groupId || card.gameId === entry.mainCard.gameId"
+                    class="face-down-toggle"
+                    type="button"
+                    :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                    :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                    @click.stop="card.faceDown = !card.faceDown"
+                  >
+                    {{ card.faceDown ? "↑" : "↓" }}
+                  </button>
+                  <details class="game-card-tools">
+                    <summary aria-label="Opponent card actions">•••</summary>
+                    <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
+                      {{ card.tapped ? "Untap" : "Tap" }}
+                    </button>
+                    <button
+                      v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
+                      class="tap-button"
+                      type="button"
+                      @click="card.faceDown = !card.faceDown"
+                    >
+                      {{ card.faceDown ? "Turn face up" : "Turn face down" }}
+                    </button>
+                    <button class="tap-button" type="button" @click="selectCardForGrouping(card, $event)">
+                      {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
+                    </button>
+                    <button v-if="card.groupId" class="tap-button" type="button" @click="ungroupCard(card, $event)">Ungroup</button>
+                    <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                    <select
+                      v-if="!card.faceDown && card.faces?.length > 1"
+                      :id="`face-${card.gameId}`"
+                      :value="card.faceIndex || 0"
+                      @change="card.faceIndex = Number($event.target.value)"
+                    >
+                      <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
+                    </select>
+                    <label :for="`move-${card.gameId}`">Move to</label>
+                    <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
+                      <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
+                        {{ destination.label }}
+                      </option>
+                    </select>
+                    <form class="counter-form" @submit.prevent="addCounter(card)">
+                      <label :for="`counter-${card.gameId}`">Add a counter</label>
+                      <div>
+                        <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
+                        <button type="submit">Add</button>
+                      </div>
+                    </form>
+                  </details>
+                </article>
+              </div>
             </div>
             <p v-else class="opponent-zone-empty">No cards in this zone.</p>
           </section>
@@ -485,79 +658,113 @@ function changeCounter(card, counter, amount) {
           </div>
 
           <div v-else-if="zone.cards.length" class="zone-cards">
-            <article
-              v-for="card in zone.cards"
-              :key="card.gameId"
-              class="game-card"
-              :class="{ 'game-card-tapped': card.tapped }"
-              draggable="true"
-              @dragstart="draggedCardId = card.gameId"
-              @dragend="draggedCardId = null"
-              @mouseenter="hoverCard(card)"
-              @mouseleave="clearFocusedCard(card)"
+            <div
+              v-for="entry in zone.entries"
+              :key="entry.key"
+              class="card-group"
+              :class="{ 'is-card-group': entry.groupId }"
+              :role="entry.groupId ? 'group' : null"
+              :aria-label="entry.groupId ? `${entry.cards.length} grouped cards` : undefined"
+              :style="entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : undefined"
             >
-              <button
-                class="game-card-face"
-                :class="{ 'is-face-down': card.faceDown }"
-                type="button"
-                :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
-                @click="inspectCard(card)"
+              <article
+                v-for="(card, index) in entry.displayCards"
+                :key="card.gameId"
+                class="game-card"
+                :class="{
+                  'game-card-tapped': card.tapped,
+                  'is-group-selected': groupSelection === card.gameId,
+                  'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
+                  'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId
+                }"
+                :style="entry.groupId ? {
+                  '--stack-index': index,
+                  zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
+                } : undefined"
+                draggable="true"
+                @dragstart="draggedCardId = card.gameId"
+                @dragend="draggedCardId = null"
+                @dragover.prevent.stop
+                @drop.prevent.stop="dropOnCard(card)"
+                @mouseenter="hoverCard(card)"
+                @mouseleave="clearFocusedCard(card)"
               >
-                <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
-                <template v-else>
-                  <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
-                  <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
-                  <span class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
-                </template>
-                <span v-if="card.counters.length" class="counter-chips">
-                  <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
-                </span>
-              </button>
-              <button
-                class="face-down-toggle"
-                type="button"
-                :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
-                :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
-                @click.stop="card.faceDown = !card.faceDown"
-              >
-                {{ card.faceDown ? "↑" : "↓" }}
-              </button>
-              <details class="game-card-tools">
-                <summary aria-label="Card actions">•••</summary>
-                <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
-                  {{ card.tapped ? "Untap" : "Tap" }}
-                </button>
-                <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
-                <select
-                  v-if="!card.faceDown && card.faces?.length > 1"
-                  :id="`face-${card.gameId}`"
-                  :value="card.faceIndex || 0"
-                  @change="card.faceIndex = Number($event.target.value)"
+                <button
+                  class="game-card-face"
+                  :class="{ 'is-face-down': card.faceDown }"
+                  type="button"
+                  :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
+                  @click="inspectCard(card)"
                 >
-                  <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
-                </select>
-                <label :for="`move-${card.gameId}`">Move to</label>
-                <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
-                  <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
-                    {{ destination.label }}
-                  </option>
-                </select>
-                <form class="counter-form" @submit.prevent="addCounter(card)">
-                  <label :for="`counter-${card.gameId}`">Add a counter</label>
-                  <div>
-                    <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
-                    <button type="submit">Add</button>
+                  <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
+                  <template v-else>
+                    <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
+                    <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
+                    <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
+                  </template>
+                  <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                    <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
+                  </span>
+                </button>
+                <button
+                  v-if="!entry.groupId || card.gameId === entry.mainCard.gameId"
+                  class="face-down-toggle"
+                  type="button"
+                  :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                  :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                  @click.stop="card.faceDown = !card.faceDown"
+                >
+                  {{ card.faceDown ? "↑" : "↓" }}
+                </button>
+                <details class="game-card-tools">
+                  <summary aria-label="Card actions">•••</summary>
+                  <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
+                    {{ card.tapped ? "Untap" : "Tap" }}
+                  </button>
+                  <button
+                    v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
+                    class="tap-button"
+                    type="button"
+                    @click="card.faceDown = !card.faceDown"
+                  >
+                    {{ card.faceDown ? "Turn face up" : "Turn face down" }}
+                  </button>
+                  <button class="tap-button" type="button" @click="selectCardForGrouping(card, $event)">
+                    {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
+                  </button>
+                  <button v-if="card.groupId" class="tap-button" type="button" @click="ungroupCard(card, $event)">Ungroup</button>
+                  <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                  <select
+                    v-if="!card.faceDown && card.faces?.length > 1"
+                    :id="`face-${card.gameId}`"
+                    :value="card.faceIndex || 0"
+                    @change="card.faceIndex = Number($event.target.value)"
+                  >
+                    <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
+                  </select>
+                  <label :for="`move-${card.gameId}`">Move to</label>
+                  <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value)">
+                    <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
+                      {{ destination.label }}
+                    </option>
+                  </select>
+                  <form class="counter-form" @submit.prevent="addCounter(card)">
+                    <label :for="`counter-${card.gameId}`">Add a counter</label>
+                    <div>
+                      <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
+                      <button type="submit">Add</button>
+                    </div>
+                  </form>
+                  <div v-if="card.counters.length" class="counter-list">
+                    <div v-for="counter in card.counters" :key="counter.name">
+                      <span>{{ counter.name }}: {{ counter.count }}</span>
+                      <button type="button" :aria-label="`Remove one ${counter.name} counter`" @click="changeCounter(card, counter, -1)">−</button>
+                      <button type="button" :aria-label="`Add one ${counter.name} counter`" @click="changeCounter(card, counter, 1)">+</button>
+                    </div>
                   </div>
-                </form>
-                <div v-if="card.counters.length" class="counter-list">
-                  <div v-for="counter in card.counters" :key="counter.name">
-                    <span>{{ counter.name }}: {{ counter.count }}</span>
-                    <button type="button" :aria-label="`Remove one ${counter.name} counter`" @click="changeCounter(card, counter, -1)">−</button>
-                    <button type="button" :aria-label="`Add one ${counter.name} counter`" @click="changeCounter(card, counter, 1)">+</button>
-                  </div>
-                </div>
-              </details>
-            </article>
+                </details>
+              </article>
+            </div>
           </div>
           <p v-else class="zone-empty">{{ zone.key === "hand" ? "Your hand appears here." : "Drop cards here." }}</p>
         </section>
