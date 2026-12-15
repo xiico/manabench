@@ -3,6 +3,7 @@ require("dotenv").config({ path: path.resolve(__dirname, "../../.env") });
 
 const mongoose = require("mongoose");
 const app = require("./app");
+const { jwtSecret } = require("./middleware/requireAuth");
 
 const port = process.env.PORT || 3000;
 const configuredMongoUri = process.env.MONGODB_URI?.trim();
@@ -20,6 +21,11 @@ if (!/^mongodb(?:\+srv)?:\/\//.test(mongoUri)) {
     "Invalid MONGODB_URI: it must start with mongodb:// or mongodb+srv://. " +
       "To use the local development default, remove MONGODB_URI from the root .env file."
   );
+  process.exit(1);
+}
+
+if (process.env.NODE_ENV === "production" && jwtSecret.length < 32) {
+  console.error("JWT_SECRET must be set to a random secret of at least 32 characters in production.");
   process.exit(1);
 }
 

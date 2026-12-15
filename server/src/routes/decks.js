@@ -3,18 +3,9 @@ const Deck = require("../models/Deck");
 
 const router = express.Router();
 
-router.use((req, res, next) => {
-  const ownerId = req.get("X-Player-Id");
-  if (!ownerId || ownerId.length > 64) {
-    return res.status(400).json({ error: "A valid player ID is required." });
-  }
-  req.ownerId = ownerId;
-  next();
-});
-
 router.get("/", async (req, res, next) => {
   try {
-    const decks = await Deck.find({ ownerId: req.ownerId })
+    const decks = await Deck.find({ ownerId: req.userId })
       .select("name updatedAt")
       .sort({ updatedAt: -1 })
       .lean();
@@ -27,7 +18,7 @@ router.get("/", async (req, res, next) => {
 router.post("/", async (req, res, next) => {
   try {
     const deck = await Deck.create({
-      ownerId: req.ownerId,
+      ownerId: req.userId,
       name: req.body.name,
       cards: req.body.cards
     });
@@ -39,7 +30,7 @@ router.post("/", async (req, res, next) => {
 
 router.get("/:id", async (req, res, next) => {
   try {
-    const deck = await Deck.findOne({ _id: req.params.id, ownerId: req.ownerId });
+    const deck = await Deck.findOne({ _id: req.params.id, ownerId: req.userId });
     if (!deck) return res.status(404).json({ error: "Deck not found." });
     return res.json(deck);
   } catch (error) {
@@ -50,7 +41,7 @@ router.get("/:id", async (req, res, next) => {
 router.put("/:id", async (req, res, next) => {
   try {
     const deck = await Deck.findOneAndUpdate(
-      { _id: req.params.id, ownerId: req.ownerId },
+      { _id: req.params.id, ownerId: req.userId },
       { name: req.body.name, cards: req.body.cards },
       { new: true, runValidators: true }
     );

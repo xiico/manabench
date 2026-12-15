@@ -6,6 +6,7 @@ const deckCardSchema = new mongoose.Schema(
     name: { type: String, required: true, maxlength: 120 },
     imageUrl: { type: String, default: "" },
     typeLine: { type: String, default: "", maxlength: 160 },
+    oracleText: { type: String, default: "" },
     quantity: { type: Number, required: true, min: 1, max: 99 }
   },
   { _id: false }

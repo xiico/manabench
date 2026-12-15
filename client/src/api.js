@@ -1,36 +1,52 @@
-const playerIdKey = "manabench-player-id";
+const sessionTokenKey = "manabench-session-token";
 
-function getPlayerId() {
-  let playerId = localStorage.getItem(playerIdKey);
-  if (!playerId) {
-    if (typeof crypto.randomUUID === "function") {
-      playerId = crypto.randomUUID();
-    } else {
-      const bytes = crypto.getRandomValues(new Uint8Array(16));
-      bytes[6] = (bytes[6] & 0x0f) | 0x40;
-      bytes[8] = (bytes[8] & 0x3f) | 0x80;
-      const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      playerId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-    }
-    localStorage.setItem(playerIdKey, playerId);
-  }
-  return playerId;
+export function setSessionToken(token) {
+  localStorage.setItem(sessionTokenKey, token);
+}
+
+export function clearSessionToken() {
+  localStorage.removeItem(sessionTokenKey);
+}
+
+function legacyPlayerId() {
+  return localStorage.getItem("manabench-player-id");
 }
 
 async function request(path, options = {}) {
+  const token = localStorage.getItem(sessionTokenKey);
+  const headers = { ...options.headers };
+  if (options.body) headers["Content-Type"] = "application/json";
+  if (token) headers.Authorization = `Bearer ${token}`;
+
   const response = await fetch(path, {
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Player-Id": getPlayerId(),
-      ...options.headers
-    }
+    headers
   });
   const data = await response.json();
   if (!response.ok) {
-    throw new Error(data.error || "Something went wrong. Please try again.");
+    const error = new Error(data.error || "Something went wrong. Please try again.");
+    error.status = response.status;
+    throw error;
   }
   return data;
+}
+
+export function register(username, password) {
+  return request("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ username, password, legacyPlayerId: legacyPlayerId() })
+  });
+}
+
+export function login(username, password) {
+  return request("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password, legacyPlayerId: legacyPlayerId() })
+  });
+}
+
+export function getCurrentUser() {
+  return request("/api/auth/me");
 }
 
 export function searchCards(query) {

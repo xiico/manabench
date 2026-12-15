@@ -38,6 +38,10 @@ router.get("/search", async (req, res, next) => {
       name: card.name,
       mana_cost: card.mana_cost || card.card_faces?.[0]?.mana_cost || "",
       type_line: card.type_line || "",
+      oracleText:
+        card.oracle_text ||
+        card.card_faces?.map((face) => face.oracle_text).filter(Boolean).join("\n\n") ||
+        "",
       imageUrl:
         card.image_uris?.normal ||
         card.card_faces?.[0]?.image_uris?.normal ||

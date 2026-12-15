@@ -1,31 +1,109 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from "vue";
-import { getDeck, getDecks, saveDeck, searchCards } from "./api";
+import {
+  clearSessionToken,
+  getCurrentUser,
+  getDeck,
+  getDecks,
+  login,
+  register,
+  saveDeck,
+  searchCards,
+  setSessionToken
+} from "./api";
 
 const query = ref("");
 const results = ref([]);
 const cards = ref([]);
 const deckName = ref("Untitled deck");
 const decks = ref([]);
+const user = ref(null);
 const activeDeckId = ref("");
 const isSearching = ref(false);
 const isSaving = ref(false);
+const isAuthenticating = ref(false);
 const notice = ref("");
 const error = ref("");
+const authError = ref("");
+const authMode = ref("login");
+const authUsername = ref("");
+const authPassword = ref("");
+const authDialog = ref(null);
 const previewCard = ref(null);
 const previewDialog = ref(null);
 
 const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
 const uniqueCards = computed(() => cards.value.length);
 
-onMounted(loadDecks);
+onMounted(restoreSession);
+
+async function restoreSession() {
+  if (!localStorage.getItem("manabench-session-token")) return;
+  try {
+    user.value = await getCurrentUser();
+    await loadDecks();
+  } catch (caught) {
+    if (caught.status === 401) {
+      clearSessionToken();
+      return;
+    }
+    error.value = `Couldn't restore your sign-in: ${caught.message}`;
+  }
+}
 
 async function loadDecks() {
+  if (!user.value) {
+    decks.value = [];
+    return;
+  }
   try {
     decks.value = await getDecks();
   } catch (caught) {
     error.value = `Couldn't load your saved decks: ${caught.message}`;
   }
+}
+
+function openAuth(mode = "login") {
+  authMode.value = mode;
+  authError.value = "";
+  nextTick(() => {
+    if (!authDialog.value?.open) authDialog.value?.showModal();
+  });
+}
+
+function closeAuth() {
+  authDialog.value?.close();
+}
+
+async function authenticate() {
+  isAuthenticating.value = true;
+  authError.value = "";
+  try {
+    const session = authMode.value === "register"
+      ? await register(authUsername.value, authPassword.value)
+      : await login(authUsername.value, authPassword.value);
+    setSessionToken(session.token);
+    user.value = session.user;
+    authPassword.value = "";
+    error.value = "";
+    notice.value = authMode.value === "register" ? "Account created. Your deck is ready to save." : "Welcome back.";
+    closeAuth();
+    await loadDecks();
+  } catch (caught) {
+    authError.value = caught.message;
+  } finally {
+    isAuthenticating.value = false;
+  }
+}
+
+function logout() {
+  clearSessionToken();
+  user.value = null;
+  decks.value = [];
+  activeDeckId.value = "";
+  deckName.value = "Untitled deck";
+  cards.value = [];
+  notice.value = "You are signed out.";
 }
 
 async function search() {
@@ -49,6 +127,7 @@ function addCard(card) {
   const existing = cards.value.find((item) => item.scryfallId === card.id);
   if (existing) {
     if (existing.quantity < 99) existing.quantity += 1;
+    existing.oracleText = card.oracleText || existing.oracleText || "";
     return;
   }
   cards.value.push({
@@ -56,6 +135,7 @@ function addCard(card) {
     name: card.name,
     imageUrl: card.imageUrl || "",
     typeLine: card.type_line || "",
+    oracleText: card.oracleText || "",
     quantity: 1
   });
 }
@@ -103,6 +183,11 @@ async function selectDeck(event) {
 }
 
 async function saveCurrentDeck() {
+  if (!user.value) {
+    notice.value = "Sign in or create an account to save your deck.";
+    openAuth("login");
+    return;
+  }
   if (!deckName.value.trim()) {
     error.value = "Give your deck a name before saving.";
     return;
@@ -134,7 +219,14 @@ async function saveCurrentDeck() {
         <span class="brand-mark" aria-hidden="true">M</span>
         <span>mana<span class="brand-light">bench</span></span>
       </a>
-      <span class="topbar-note"><span class="status-dot"></span> Your personal testing ground</span>
+      <div class="topbar-actions">
+        <span class="topbar-note"><span class="status-dot"></span> Your personal testing ground</span>
+        <template v-if="user">
+          <span class="signed-in-as">{{ user.username }}</span>
+          <button class="auth-trigger" type="button" @click="logout">Sign out</button>
+        </template>
+        <button v-else class="auth-trigger" type="button" @click="openAuth('login')">Sign in</button>
+      </div>
     </header>
 
     <main>
@@ -220,8 +312,8 @@ async function saveCurrentDeck() {
 
           <div class="saved-decks">
             <label for="saved-deck">SAVED DECKS</label>
-            <select id="saved-deck" :value="activeDeckId" @change="selectDeck">
-              <option value="">Choose a deck to load…</option>
+            <select id="saved-deck" :value="activeDeckId" :disabled="!user" @change="selectDeck">
+              <option value="">{{ user ? "Choose a deck to load…" : "Sign in to load saved decks…" }}</option>
               <option v-for="deck in decks" :key="deck._id" :value="deck._id">{{ deck.name }}</option>
             </select>
           </div>
@@ -257,6 +349,10 @@ async function saveCurrentDeck() {
               <div class="deck-card-info">
                 <strong>{{ card.name }}</strong>
                 <span>{{ card.typeLine }}</span>
+                <details v-if="card.oracleText" class="card-rules">
+                  <summary>Card text</summary>
+                  <p>{{ card.oracleText }}</p>
+                </details>
               </div>
               <div class="quantity-control" :aria-label="`${card.quantity} copies of ${card.name}`">
                 <button type="button" :aria-label="`Remove one ${card.name}`" @click="changeQuantity(card, -1)">−</button>
@@ -270,13 +366,57 @@ async function saveCurrentDeck() {
             <button class="save-button" type="button" :disabled="isSaving" @click="saveCurrentDeck">
               <span aria-hidden="true">↥</span> {{ isSaving ? "Saving…" : "Save deck" }}
             </button>
-            <p>Saved for this browser profile</p>
+            <p>{{ user ? `Signed in as ${user.username}` : "Sign in to save decks to your account" }}</p>
           </div>
         </section>
       </div>
 
       <div v-if="error" class="feedback feedback-error" role="alert">{{ error }}</div>
       <div v-else-if="notice" class="feedback feedback-notice" role="status">{{ notice }}</div>
+
+      <dialog ref="authDialog" class="auth-dialog" @click.self="closeAuth">
+        <button class="auth-close" type="button" aria-label="Close sign-in" @click="closeAuth">×</button>
+        <p class="eyebrow">{{ authMode === "register" ? "JOIN MANABENCH" : "WELCOME BACK" }}</p>
+        <h2>{{ authMode === "register" ? "Create your account" : "Sign in" }}</h2>
+        <p class="auth-description">Save your decks and pick up your brews on this account.</p>
+        <form class="auth-form" @submit.prevent="authenticate">
+          <label for="auth-username">Username</label>
+          <input
+            id="auth-username"
+            v-model="authUsername"
+            type="text"
+            minlength="3"
+            maxlength="24"
+            autocomplete="username"
+            required
+            placeholder="3–24 letters, numbers, or underscores"
+          />
+          <label for="auth-password">Password</label>
+          <input
+            id="auth-password"
+            v-model="authPassword"
+            type="password"
+            :minlength="authMode === 'register' ? 8 : undefined"
+            maxlength="72"
+            :autocomplete="authMode === 'register' ? 'new-password' : 'current-password'"
+            required
+            placeholder="At least 8 characters"
+          />
+          <p v-if="authError" class="auth-error" role="alert">{{ authError }}</p>
+          <button class="save-button auth-submit" type="submit" :disabled="isAuthenticating">
+            {{ isAuthenticating ? "Please wait…" : authMode === "register" ? "Create account" : "Sign in" }}
+          </button>
+        </form>
+        <p class="auth-switch">
+          {{ authMode === "register" ? "Already have an account?" : "New to ManaBench?" }}
+          <button
+            type="button"
+            @click="authMode = authMode === 'register' ? 'login' : 'register'; authError = ''"
+          >
+            {{ authMode === "register" ? "Sign in" : "Create an account" }}
+          </button>
+        </p>
+      </dialog>
 
       <dialog
         v-if="previewCard"
