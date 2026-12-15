@@ -38,6 +38,6 @@ Accounts use a unique username and password. Passwords are hashed, and the brows
 
 ## Local playtesting
 
-From the deck builder, add cards and select **Playtest deck**. The local board starts with the deck in its library; draw or mill cards, shuffle, and move cards between hand, battlefield, combat, graveyard, exile, and command zone by dragging them or using each card's actions. Life totals and per-card counters can be changed freely. No game rules are enforced. The opponent area is a placeholder, and the playtest state is temporary: it is not synchronized or saved.
+From the deck builder, add cards and select **Playtest deck**. The local board starts with the deck in its library; draw or mill cards, shuffle, and move cards between zones by dragging them or using each card's actions. Copy a card to the simulated opponent battlefield to preview a public opponent card; their hand and library remain hidden. For double-faced cards, choose which face to display from its actions. Life totals and per-card counters can be changed freely. No game rules are enforced. There is no live opponent connection, and playtest state is temporary: it is not synchronized or saved.
 
 Scryfall card data and images are served by the Scryfall API. See [Scryfall's API guidelines](https://scryfall.com/docs/api) and [card data usage notes](https://scryfall.com/docs/faqs/what-are-the-licenses-for-the-artwork-and-card-data).

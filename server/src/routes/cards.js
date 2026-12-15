@@ -33,20 +33,27 @@ router.get("/search", async (req, res, next) => {
       });
     }
 
-    const data = (payload.data || []).slice(0, 20).map((card) => ({
-      id: card.id,
-      name: card.name,
-      mana_cost: card.mana_cost || card.card_faces?.[0]?.mana_cost || "",
-      type_line: card.type_line || "",
-      oracleText:
-        card.oracle_text ||
-        card.card_faces?.map((face) => face.oracle_text).filter(Boolean).join("\n\n") ||
-        "",
-      imageUrl:
-        card.image_uris?.normal ||
-        card.card_faces?.[0]?.image_uris?.normal ||
-        ""
-    }));
+    const data = (payload.data || []).slice(0, 20).map((card) => {
+      const faces = (card.card_faces || []).map((face) => ({
+        name: face.name,
+        typeLine: face.type_line || "",
+        oracleText: face.oracle_text || "",
+        imageUrl: face.image_uris?.normal || ""
+      }));
+
+      return {
+        id: card.id,
+        name: card.name,
+        mana_cost: card.mana_cost || card.card_faces?.[0]?.mana_cost || "",
+        type_line: card.type_line || "",
+        oracleText:
+          card.oracle_text ||
+          faces.map((face) => face.oracleText).filter(Boolean).join("\n\n") ||
+          "",
+        faces,
+        imageUrl: card.image_uris?.normal || faces[0]?.imageUrl || ""
+      };
+    });
 
     return res.json({ data, has_more: Boolean(payload.has_more) });
   } catch (error) {

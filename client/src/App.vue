@@ -138,6 +138,7 @@ function addCard(card) {
   if (existing) {
     if (existing.quantity < 99) existing.quantity += 1;
     existing.oracleText = card.oracleText || existing.oracleText || "";
+    existing.faces = card.faces || existing.faces || [];
     return;
   }
   cards.value.push({
@@ -146,6 +147,8 @@ function addCard(card) {
     imageUrl: card.imageUrl || "",
     typeLine: card.type_line || "",
     oracleText: card.oracleText || "",
+    faces: card.faces || [],
+    faceIndex: 0,
     quantity: 1
   });
 }

@@ -7,6 +7,20 @@ const deckCardSchema = new mongoose.Schema(
     imageUrl: { type: String, default: "" },
     typeLine: { type: String, default: "", maxlength: 160 },
     oracleText: { type: String, default: "" },
+    faces: {
+      type: [
+        new mongoose.Schema(
+          {
+            name: { type: String, required: true, maxlength: 120 },
+            typeLine: { type: String, default: "", maxlength: 160 },
+            oracleText: { type: String, default: "" },
+            imageUrl: { type: String, default: "" }
+          },
+          { _id: false }
+        )
+      ],
+      default: []
+    },
     quantity: { type: Number, required: true, min: 1, max: 99 }
   },
   { _id: false }
