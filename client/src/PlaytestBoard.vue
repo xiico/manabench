@@ -17,6 +17,7 @@ const zoneDefinitions = [
   { key: "graveyard", label: "Graveyard" },
   { key: "exile", label: "Exile" },
   { key: "command", label: "Command zone" },
+  { key: "opponent-hand", label: "Opponent hand" },
   { key: "opponent-battlefield", label: "Opponent battlefield" },
   { key: "opponent-combat", label: "Opponent combat" },
   { key: "opponent-graveyard", label: "Opponent graveyard" },
@@ -149,8 +150,8 @@ function displayedFace(card) {
   };
 }
 
-function drawCard(destination = "hand") {
-  const card = library.value.pop();
+function drawCard(destination = "hand", source = library) {
+  const card = source.value.pop();
   if (!card) return;
   card.zone = destination;
   cardsInZones.value.push(card);
@@ -166,11 +167,25 @@ function millCard() {
   drawCard("graveyard");
 }
 
-function shuffleLibrary() {
-  for (let index = library.value.length - 1; index > 0; index -= 1) {
+function shuffleLibrary(source = library) {
+  for (let index = source.value.length - 1; index > 0; index -= 1) {
     const swapIndex = Math.floor(Math.random() * (index + 1));
-    [library.value[index], library.value[swapIndex]] = [library.value[swapIndex], library.value[index]];
+    [source.value[index], source.value[swapIndex]] = [source.value[swapIndex], source.value[index]];
   }
+}
+
+function drawOpponentCard() {
+  drawCard("opponent-hand", opponentLibrary);
+}
+
+function drawOpponentStartingHand() {
+  for (let count = 0; count < 7 && opponentLibrary.value.length; count += 1) {
+    drawOpponentCard();
+  }
+}
+
+function millOpponentCard() {
+  drawCard("opponent-graveyard", opponentLibrary);
 }
 
 function moveCard(card, zone) {
@@ -233,14 +248,13 @@ function changeCounter(card, counter, amount) {
 
 <template>
   <div class="playtest-shell">
-    <header class="playtest-topbar">
+    <div class="playtest-floating">
       <button class="back-to-deck" type="button" @click="$emit('exit')">← Deck builder</button>
       <div class="playtest-title">
-        <span>LOCAL PLAYTEST</span>
+        <span>LOCAL PLAYTEST · LOCAL ONLY</span>
         <strong>{{ deck.name }}</strong>
       </div>
-      <span class="local-only-badge">Local only</span>
-    </header>
+    </div>
 
     <main class="game-table">
       <section class="opponent-half" aria-label="Remote player area">
@@ -291,6 +305,12 @@ function changeCounter(card, counter, amount) {
             <div class="opponent-card-back" aria-hidden="true">✳</div>
             <span>{{ opponentDeck ? opponentDeck.name : "Library · hidden" }}</span>
             <span v-if="opponentDeck" class="opponent-library-count">{{ opponentLibrary.length }} cards loaded</span>
+            <div class="library-actions opponent-library-actions">
+              <button type="button" :disabled="!opponentLibrary.length" @click="drawOpponentCard()">Draw</button>
+              <button type="button" :disabled="!opponentLibrary.length" @click="drawOpponentStartingHand()">Draw 7</button>
+              <button type="button" :disabled="!opponentLibrary.length" @click="millOpponentCard()">Mill</button>
+              <button type="button" :disabled="opponentLibrary.length < 2" @click="shuffleLibrary(opponentLibrary)">Shuffle</button>
+            </div>
             <div class="opponent-life" aria-label="Opponent life total unavailable">— <span>LIFE</span></div>
           </section>
 
