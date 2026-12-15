@@ -9,7 +9,22 @@ const rooms = new Map();
 const userRooms = new Map();
 const pendingRoomUsers = new Set();
 const roomLifetimeMs = 2 * 60 * 60 * 1000;
+const priorityWindowMs = 5000;
 const playableZones = new Set(["hand", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
+const flowSteps = [
+  { phase: "Beginning", step: "Untap step", hasPriority: false },
+  { phase: "Beginning", step: "Upkeep", hasPriority: true },
+  { phase: "Beginning", step: "Draw step", hasPriority: true },
+  { phase: "Precombat main", step: "Main phase", hasPriority: true },
+  { phase: "Combat", step: "Beginning of combat", hasPriority: true },
+  { phase: "Combat", step: "Declare attackers", hasPriority: true },
+  { phase: "Combat", step: "Declare blockers", hasPriority: true },
+  { phase: "Combat", step: "Combat damage", hasPriority: true },
+  { phase: "Combat", step: "End of combat", hasPriority: true },
+  { phase: "Postcombat main", step: "Main phase", hasPriority: true },
+  { phase: "Ending", step: "End step", hasPriority: true },
+  { phase: "Ending", step: "Cleanup", hasPriority: false }
+];
 
 class MultiplayerError extends Error {}
 
@@ -54,6 +69,7 @@ function startGame(room) {
     mulliganCount: 0,
     openingHandKept: false
   }));
+  const startingPlayerId = players[randomInt(players.length)].userId;
   const cards = [];
   let hasCommander = false;
 
@@ -71,12 +87,76 @@ function startGame(room) {
     shuffle(playerState.library);
   }
 
-  room.game = { players, cards, format: hasCommander ? "commander" : "constructed" };
+  room.game = {
+    players,
+    cards,
+    format: hasCommander ? "commander" : "constructed",
+    flow: {
+      started: false,
+      activePlayerId: startingPlayerId,
+      priorityPlayerId: null,
+      priorityDeadlineAt: null,
+      turnNumber: 1,
+      stepIndex: 0
+    }
+  };
   room.status = "ready";
 }
 
 function playerState(room, userId) {
   return room.game.players.find((player) => player.userId === userId);
+}
+
+function assertGameActionControl(room, userId) {
+  const game = room.game;
+  const player = playerState(room, userId);
+  if (!player) throw new Error("You are not in that game.");
+  if (!player.openingHandKept) {
+    throw new Error("Keep your opening hand before taking game actions.");
+  }
+  const controllerId = game.flow.priorityPlayerId || game.flow.activePlayerId;
+  if (game.flow.started && controllerId !== userId) {
+    throw new Error("You do not control the game right now.");
+  }
+  return player;
+}
+
+function pausePriorityWindow(room, userId) {
+  const flow = room.game?.flow;
+  if (!flow?.priorityDeadlineAt || flow.priorityPlayerId !== userId ||
+    flow.activePlayerId === userId) {
+    return false;
+  }
+  flow.priorityDeadlineAt = null;
+  return true;
+}
+
+function setFlowStep(game, stepIndex) {
+  game.flow.stepIndex = stepIndex;
+  game.flow.priorityPlayerId = flowSteps[stepIndex].hasPriority
+    ? game.flow.activePlayerId
+    : null;
+  game.flow.priorityDeadlineAt = null;
+}
+
+function advanceFlowStep(game) {
+  if (game.flow.stepIndex >= flowSteps.length - 1) {
+    throw new Error("The turn is at cleanup. End the turn to continue.");
+  }
+  setFlowStep(game, game.flow.stepIndex + 1);
+}
+
+function expirePriorityWindow(room, now = Date.now()) {
+  const flow = room.game?.flow;
+  if (!flow?.priorityDeadlineAt || flow.priorityDeadlineAt > now ||
+    !flowSteps[flow.stepIndex].hasPriority ||
+    flow.priorityPlayerId === flow.activePlayerId || room.status !== "ready") {
+    return false;
+  }
+  advanceFlowStep(room.game);
+  room.revision += 1;
+  room.lastActivity = now;
+  return true;
 }
 
 function publicState(room, viewerId) {
@@ -131,7 +211,23 @@ function publicState(room, viewerId) {
     status: room.status,
     revision: room.revision,
     players,
-    game: game ? { format: game.format, cards } : null
+    game: game ? {
+      format: game.format,
+      cards,
+      flow: {
+        started: game.flow.started,
+        activePlayerId: game.flow.activePlayerId,
+        priorityPlayerId: game.flow.priorityPlayerId,
+        priorityDeadlineAt: game.flow.priorityDeadlineAt,
+        turnNumber: game.flow.turnNumber,
+        phase: flowSteps[game.flow.stepIndex].phase,
+        step: flowSteps[game.flow.stepIndex].step,
+        hasPriority: flowSteps[game.flow.stepIndex].hasPriority,
+        canAdvance: !flowSteps[game.flow.stepIndex].hasPriority &&
+          game.flow.stepIndex < flowSteps.length - 1,
+        canEndTurn: game.flow.stepIndex === flowSteps.length - 1
+      }
+    } : null
   };
 }
 
@@ -142,10 +238,13 @@ function findCard(game, gameId) {
 function peekLibrary(room, userId, action) {
   if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
   if (!["scry", "surveil"].includes(action)) throw new Error("Invalid library action.");
-  const player = playerState(room, userId);
-  if (!player) throw new Error("You are not in that game.");
+  const player = assertGameActionControl(room, userId);
   const card = findCard(room.game, player.library.at(-1));
   if (!card) return null;
+  if (pausePriorityWindow(room, userId)) {
+    room.revision += 1;
+    room.lastActivity = Date.now();
+  }
   return {
     gameId: card.gameId,
     name: card.name,
@@ -168,6 +267,12 @@ function applyAction(room, userId, action) {
   if (!action || typeof action.type !== "string") throw new Error("Invalid game action.");
   const game = room.game;
   const player = playerState(room, userId);
+  if (!player) throw new Error("You are not in that game.");
+  const handSetupActions = ["opening-hand", "keep-hand"];
+  const flowActions = ["flow-advance", "flow-pass-priority", "flow-hold-priority", "flow-end-turn"];
+  if (!handSetupActions.includes(action.type) && !flowActions.includes(action.type)) {
+    assertGameActionControl(room, userId);
+  }
 
   switch (action.type) {
     case "opening-hand": {
@@ -199,7 +304,61 @@ function applyAction(room, userId, action) {
         throw new Error("Draw an opening hand before keeping it.");
       }
       player.openingHandKept = true;
+      if (game.players.every((playerState) => playerState.openingHandKept)) {
+        game.flow.started = true;
+        setFlowStep(game, 0);
+      }
       break;
+    case "flow-advance": {
+      if (!game.flow.started) throw new Error("Both players must keep their opening hands first.");
+      if (game.flow.activePlayerId !== userId) {
+        throw new Error("Only the active player can control the game flow.");
+      }
+      if (flowSteps[game.flow.stepIndex].hasPriority) {
+        throw new Error("Pass priority before advancing this step.");
+      }
+      advanceFlowStep(game);
+      break;
+    }
+    case "flow-pass-priority": {
+      if (!game.flow.started) throw new Error("Both players must keep their opening hands first.");
+      if (!flowSteps[game.flow.stepIndex].hasPriority ||
+        game.flow.priorityPlayerId !== userId) {
+        throw new Error("You do not have priority.");
+      }
+      if (userId === game.flow.activePlayerId) {
+        const opponent = game.players.find((playerState) => playerState.userId !== userId);
+        if (!opponent) throw new Error("There is no opponent in this game.");
+        game.flow.priorityPlayerId = opponent.userId;
+        game.flow.priorityDeadlineAt = Date.now() + priorityWindowMs;
+      } else {
+        advanceFlowStep(game);
+      }
+      break;
+    }
+    case "flow-hold-priority":
+      if (!game.flow.started || game.flow.priorityPlayerId !== userId ||
+        userId === game.flow.activePlayerId || !game.flow.priorityDeadlineAt) {
+        throw new Error("You do not have a timed priority window to hold.");
+      }
+      game.flow.priorityDeadlineAt = null;
+      break;
+    case "flow-end-turn": {
+      if (!game.flow.started) throw new Error("Both players must keep their opening hands first.");
+      if (game.flow.activePlayerId !== userId) {
+        throw new Error("Only the active player can control the game flow.");
+      }
+      if (game.flow.stepIndex !== flowSteps.length - 1 ||
+        game.flow.priorityPlayerId !== null) {
+        throw new Error("Advance to cleanup before ending your turn.");
+      }
+      const activeIndex = game.players.findIndex((playerState) => playerState.userId === userId);
+      const nextPlayer = game.players[(activeIndex + 1) % game.players.length];
+      game.flow.activePlayerId = nextPlayer.userId;
+      game.flow.turnNumber += 1;
+      setFlowStep(game, 0);
+      break;
+    }
     case "draw":
     case "mill": {
       const count = action.type === "mill" ? 1 : action.count;
@@ -370,6 +529,9 @@ function applyAction(room, userId, action) {
       throw new Error("Unsupported game action.");
   }
 
+  if (action.type !== "flow-pass-priority" && action.type !== "flow-hold-priority") {
+    pausePriorityWindow(room, userId);
+  }
   room.revision += 1;
   room.lastActivity = Date.now();
 }
@@ -395,6 +557,34 @@ function broadcastRoom(io, room) {
   for (const player of Object.values(room.players)) {
     if (player.socketId) io.to(player.socketId).emit("room:state", roomSummary(room, player.userId));
   }
+}
+
+function clearPriorityTimer(room) {
+  if (room.priorityTimer) clearTimeout(room.priorityTimer);
+  room.priorityTimer = null;
+  room.priorityTimerDeadline = null;
+}
+
+function syncPriorityTimer(io, room) {
+  const deadline = room.game?.flow?.priorityDeadlineAt;
+  if (!deadline) {
+    clearPriorityTimer(room);
+    return;
+  }
+  if (room.priorityTimer && room.priorityTimerDeadline === deadline) return;
+
+  clearPriorityTimer(room);
+  room.priorityTimerDeadline = deadline;
+  room.priorityTimer = setTimeout(() => {
+    room.priorityTimer = null;
+    room.priorityTimerDeadline = null;
+    if (expirePriorityWindow(room)) {
+      broadcastRoom(io, room);
+    } else {
+      syncPriorityTimer(io, room);
+    }
+  }, Math.max(0, deadline - Date.now()));
+  room.priorityTimer.unref();
 }
 
 function rememberPlayers(room) {
@@ -456,6 +646,8 @@ function attachMultiplayer(io) {
           players: { [currentPlayer.userId]: player },
           status: "waiting",
           game: null,
+          priorityTimer: null,
+          priorityTimerDeadline: null,
           revision: 0,
           lastActivity: Date.now()
         };
@@ -543,6 +735,7 @@ function attachMultiplayer(io) {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
         applyAction(room, currentPlayer.userId, action);
+        syncPriorityTimer(io, room);
         reply(ack, { ok: true });
         broadcastRoom(io, room);
       } catch (error) {
@@ -556,7 +749,12 @@ function attachMultiplayer(io) {
       try {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
+        const revision = room.revision;
         const card = peekLibrary(room, currentPlayer.userId, action);
+        if (room.revision !== revision) {
+          syncPriorityTimer(io, room);
+          broadcastRoom(io, room);
+        }
         reply(ack, { ok: true, card });
       } catch (error) {
         reply(ack, { ok: false, error: error.message || "Could not look at the top card." });
@@ -569,6 +767,7 @@ function attachMultiplayer(io) {
       const room = rooms.get(roomCode);
       if (!room || !room.players[currentPlayer.userId]) return reply(ack, { ok: true });
       room.status = "closed";
+      clearPriorityTimer(room);
       broadcastRoom(io, room);
       for (const player of Object.values(room.players)) {
         userRooms.delete(player.userId);
@@ -593,6 +792,7 @@ function attachMultiplayer(io) {
     const now = Date.now();
     for (const [code, room] of rooms) {
       if (now - room.lastActivity < roomLifetimeMs) continue;
+      clearPriorityTimer(room);
       for (const userId of Object.keys(room.players)) userRooms.delete(userId);
       rooms.delete(code);
     }
@@ -600,4 +800,4 @@ function attachMultiplayer(io) {
   cleanup.unref();
 }
 
-module.exports = { attachMultiplayer, applyAction, peekLibrary, publicState, startGame };
+module.exports = { attachMultiplayer, applyAction, expirePriorityWindow, peekLibrary, publicState, startGame };

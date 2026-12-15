@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { io } from "socket.io-client";
 import { getPlayerDeck, getPlayerDecks, getPlayers, getRecentPlayers } from "./api";
 
@@ -23,8 +23,11 @@ const liveRoomCode = ref("");
 const liveDeckId = ref("");
 const isLiveConnected = ref(false);
 const isLiveBusy = ref(false);
+const isLiveFlowBusy = ref(false);
+const prioritySecondsRemaining = ref(0);
 let liveConnectionPromise = null;
 let soloGameBackup = null;
+let priorityCountdownInterval = null;
 
 const zoneDefinitions = [
   { key: "library", label: "Library" },
@@ -164,12 +167,32 @@ const selectedGroupCard = computed(() => cardsInZones.value.find((card) => card.
 const liveOwnPlayer = computed(() => multiplayerRoom.value?.players.find((player) => player.isSelf));
 const liveOpponent = computed(() => multiplayerRoom.value?.players.find((player) => !player.isSelf));
 const isLiveGame = computed(() => multiplayerMode.value && Boolean(multiplayerRoom.value?.game));
+const liveGameFlow = computed(() => multiplayerRoom.value?.game?.flow);
+const liveFlowPlayer = computed(() => multiplayerRoom.value?.players.find((player) =>
+  player.id === liveGameFlow.value?.activePlayerId
+));
+const livePriorityPlayer = computed(() => multiplayerRoom.value?.players.find((player) =>
+  player.id === liveGameFlow.value?.priorityPlayerId
+));
+const canControlLiveFlow = computed(() => Boolean(liveGameFlow.value?.started &&
+  liveFlowPlayer.value?.isSelf));
+const canPassLivePriority = computed(() => Boolean(liveGameFlow.value?.started &&
+  livePriorityPlayer.value?.isSelf));
+const canEndLiveTurn = computed(() => Boolean(canControlLiveFlow.value &&
+  liveGameFlow.value?.canEndTurn && !liveGameFlow.value?.hasPriority));
 const hasDrawnOpeningHand = computed(() => isLiveGame.value
   ? Boolean(liveOwnPlayer.value?.openingHandDrawn)
   : openingHandDrawn.value);
 const hasKeptOpeningHand = computed(() => isLiveGame.value
   ? Boolean(liveOwnPlayer.value?.openingHandKept)
   : openingHandKept.value);
+const canUseLiveGameActions = computed(() => {
+  if (!isLiveGame.value) return true;
+  if (!hasKeptOpeningHand.value) return false;
+  if (!liveGameFlow.value?.started) return true;
+  const controllerId = liveGameFlow.value.priorityPlayerId || liveGameFlow.value.activePlayerId;
+  return controllerId === liveOwnPlayer.value?.id;
+});
 const openingHandMulliganCount = computed(() => isLiveGame.value
   ? liveOwnPlayer.value?.mulliganCount || 0
   : mulliganCount.value);
@@ -181,6 +204,20 @@ const openingHandButtonDisabled = computed(() => hasKeptOpeningHand.value ||
     ? openingHandMulliganCount.value >= 6
     : !library.value.length));
 const liveSessionKey = `manabench-live-room:${props.localPlayer?.id || "guest"}`;
+
+watch(() => liveGameFlow.value?.priorityDeadlineAt, (deadline) => {
+  if (priorityCountdownInterval) clearInterval(priorityCountdownInterval);
+  priorityCountdownInterval = null;
+  if (!deadline) {
+    prioritySecondsRemaining.value = 0;
+    return;
+  }
+  const updateCountdown = () => {
+    prioritySecondsRemaining.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  };
+  updateCountdown();
+  priorityCountdownInterval = setInterval(updateCountdown, 250);
+});
 
 onMounted(() => {
   loadOpponentPlayers();
@@ -554,6 +591,19 @@ async function submitLiveAction(action) {
   }
 }
 
+async function submitLiveFlowAction(type) {
+  const canSubmit = ["flow-pass-priority", "flow-hold-priority"].includes(type)
+    ? canPassLivePriority.value
+    : canControlLiveFlow.value;
+  if (!canSubmit || isLiveFlowBusy.value) return;
+  isLiveFlowBusy.value = true;
+  try {
+    await submitLiveAction({ type });
+  } finally {
+    isLiveFlowBusy.value = false;
+  }
+}
+
 async function beginLibraryAction(method) {
   if (isLibraryActionBusy.value) return;
   isLibraryActionBusy.value = true;
@@ -622,6 +672,7 @@ function closeCardActionMenu(event) {
 
 onBeforeUnmount(() => {
   multiplayerSocket.value?.disconnect();
+  if (priorityCountdownInterval) clearInterval(priorityCountdownInterval);
 });
 
 async function selectOpponent(playerId) {
@@ -845,7 +896,7 @@ function millOpponentCard() {
 
 function moveCard(card, zone) {
   if (isLiveGame.value) {
-    if (card.owner !== "local") return;
+    if (!canUseLiveGameActions.value || card.owner !== "local") return;
     submitLiveAction({ type: "move", gameId: card.gameId, zone });
     return;
   }
@@ -881,6 +932,10 @@ function removeCardFromCollections(card) {
 }
 
 function dropOnZone(zone) {
+  if (!canUseLiveGameActions.value) {
+    draggedCardId.value = null;
+    return;
+  }
   const card = cardsInZones.value.find((item) => item.gameId === draggedCardId.value);
   if (card) moveCard(card, zone);
   draggedCardId.value = null;
@@ -948,6 +1003,10 @@ function selectCardForGrouping(card, event) {
 }
 
 function dropOnCard(card) {
+  if (!canUseLiveGameActions.value) {
+    draggedCardId.value = null;
+    return;
+  }
   groupCards(draggedCardId.value, card.gameId);
   draggedCardId.value = null;
 }
@@ -1062,12 +1121,63 @@ function changeFormat(nextFormat) {
   <div class="playtest-shell">
     <div class="playtest-floating">
       <button class="back-to-deck" type="button" @click="exitPlaytest">← Deck builder</button>
-      <button class="back-to-deck" type="button" :disabled="!isAuthenticated" @click="multiplayerRoom ? leaveLiveRoom() : openOnlinePlaytest()">
-        {{ !isAuthenticated ? "Sign in to play online" : multiplayerRoom ? "Leave online game" : "Play online" }}
+      <button v-if="!multiplayerRoom" class="back-to-deck" type="button" :disabled="!isAuthenticated" @click="openOnlinePlaytest()">
+        {{ !isAuthenticated ? "Sign in to play online" : "Play online" }}
       </button>
       <div class="playtest-title">
         <span>{{ isLiveGame ? "ONLINE PLAYTEST · LIVE" : "LOCAL PLAYTEST · LOCAL ONLY" }}</span>
         <strong>{{ localDeck?.name || "No local deck loaded" }}</strong>
+      </div>
+    </div>
+    <div v-if="isLiveGame && liveGameFlow" class="turn-flow" role="group" aria-label="Game turn flow">
+      <div class="turn-flow-status" aria-live="polite">
+        <span>{{ liveGameFlow.started ? `TURN ${liveGameFlow.turnNumber} · ${liveFlowPlayer?.username || "Player"}` : "MULLIGAN" }}</span>
+        <strong>
+          {{ !liveGameFlow.started
+            ? hasKeptOpeningHand ? "Waiting for your opponent to keep their hand" : "Draw and keep your opening hand"
+            : liveGameFlow.hasPriority
+              ? `${liveGameFlow.phase} · ${liveGameFlow.step} · ${livePriorityPlayer?.isSelf
+                ? "Your priority"
+                : `${livePriorityPlayer?.username || "Opponent"} has priority${liveGameFlow.priorityDeadlineAt
+                  ? ` · Auto-pass in ${prioritySecondsRemaining}s`
+                  : " · Priority held"}`}`
+              : `${liveGameFlow.phase} · ${liveGameFlow.step} · ${canControlLiveFlow
+                ? "Your turn"
+                : `Waiting for ${liveFlowPlayer?.username || "opponent"} to advance`}` }}
+        </strong>
+      </div>
+      <div class="turn-flow-actions">
+        <button
+          v-if="liveGameFlow.started && liveGameFlow.hasPriority"
+          type="button"
+          :disabled="!canPassLivePriority || isLiveFlowBusy"
+          @click="submitLiveFlowAction('flow-pass-priority')"
+        >
+          Pass priority
+        </button>
+        <button
+          v-else-if="liveGameFlow.started && liveGameFlow.canAdvance"
+          type="button"
+          :disabled="!canControlLiveFlow || isLiveFlowBusy"
+          @click="submitLiveFlowAction('flow-advance')"
+        >
+          Next step
+        </button>
+        <button
+          v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
+          type="button"
+          :disabled="isLiveFlowBusy"
+          @click="submitLiveFlowAction('flow-hold-priority')"
+        >
+          Hold priority
+        </button>
+        <button
+          type="button"
+          :disabled="!canEndLiveTurn || isLiveFlowBusy"
+          @click="submitLiveFlowAction('flow-end-turn')"
+        >
+          End turn
+        </button>
       </div>
     </div>
     <p v-if="selectedGroupCard" class="sr-only" role="status">
@@ -1128,8 +1238,8 @@ function changeFormat(nextFormat) {
           </div>
           <div class="format-toggle" role="group" aria-label="Playtest format">
             <span class="format-label">FORMAT</span>
-            <button type="button" :aria-pressed="format === 'constructed'" @click="changeFormat('constructed')">Constructed</button>
-            <button type="button" :aria-pressed="format === 'commander'" @click="changeFormat('commander')">Commander</button>
+            <button type="button" :disabled="!canUseLiveGameActions" :aria-pressed="format === 'constructed'" @click="changeFormat('constructed')">Constructed</button>
+            <button type="button" :disabled="!canUseLiveGameActions" :aria-pressed="format === 'commander'" @click="changeFormat('commander')">Commander</button>
           </div>
           <span v-if="opponentError" class="opponent-error" role="alert">{{ opponentError }}</span>
         </div>
@@ -1188,7 +1298,7 @@ function changeFormat(nextFormat) {
                     '--stack-index': index,
                     zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                   } : undefined"
-                  :draggable="!multiplayerMode || card.owner === 'local'"
+                  :draggable="canUseLiveGameActions && (!multiplayerMode || card.owner === 'local')"
                   @dragstart="draggedCardId = multiplayerMode && card.owner !== 'local' ? null : card.gameId"
                   @dragend="draggedCardId = null"
                   @dragover.prevent.stop
@@ -1219,38 +1329,41 @@ function changeFormat(nextFormat) {
                     type="button"
                     :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
                     :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                    :disabled="!canUseLiveGameActions"
                     @click.stop="toggleFaceDown(card)"
                   >
                     {{ card.faceDown ? "↑" : "↓" }}
                   </button>
                   <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
-                    <button class="tap-button" type="button" @click="toggleTapped(card)">
+                    <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
                       {{ card.tapped ? "Untap" : "Tap" }}
                     </button>
                     <button
                       v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
                       class="tap-button"
                       type="button"
+                      :disabled="!canUseLiveGameActions"
                       @click="toggleFaceDown(card)"
                     >
                       {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                     </button>
-                    <button class="tap-button" type="button" @click="selectCardForGrouping(card, $event)">
+                    <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
                       {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                     </button>
-                    <button v-if="card.groupId" class="tap-button" type="button" @click="ungroupCard(card, $event)">Ungroup</button>
+                    <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
                     <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                     <select
                       v-if="!card.faceDown && card.faces?.length > 1"
                       :id="`face-${card.gameId}`"
                       :value="card.faceIndex || 0"
+                      :disabled="!canUseLiveGameActions"
                       @change="changeFace(card, Number($event.target.value)); closeCardActionMenu($event)"
                     >
                       <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                     </select>
                     <label :for="`move-${card.gameId}`">Move to</label>
-                    <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
+                    <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
                       <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
                         {{ destination.label }}
                       </option>
@@ -1258,8 +1371,8 @@ function changeFormat(nextFormat) {
                     <form class="counter-form" @submit.prevent="addCounter(card); closeCardActionMenu($event)">
                       <label :for="`counter-${card.gameId}`">Add a counter</label>
                       <div>
-                        <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
-                        <button type="submit">Add</button>
+                        <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
+                        <button type="submit" :disabled="!canUseLiveGameActions">Add</button>
                       </div>
                     </form>
                   </details>
@@ -1297,9 +1410,9 @@ function changeFormat(nextFormat) {
           </select>
           <span v-else class="live-deck-label">{{ localDeck?.name || "Your deck" }}</span>
           <div class="life-tracker" aria-label="Life total">
-            <button type="button" aria-label="Lose one life" @click="changeLife(-1)">−</button>
+            <button type="button" aria-label="Lose one life" :disabled="!canUseLiveGameActions" @click="changeLife(-1)">−</button>
             <div><strong>{{ life }}</strong><span>LIFE</span></div>
-            <button type="button" aria-label="Gain one life" @click="changeLife(1)">+</button>
+            <button type="button" aria-label="Gain one life" :disabled="!canUseLiveGameActions" @click="changeLife(1)">+</button>
           </div>
         </div>
 
@@ -1320,7 +1433,7 @@ function changeFormat(nextFormat) {
           <div v-if="zone.key === 'library'" class="library-controls">
             <div class="library-stack" aria-hidden="true"><span>✳</span></div>
             <div class="library-actions">
-              <button type="button" :disabled="!library.length" @click="drawCard()">Draw</button>
+              <button type="button" :disabled="!canUseLiveGameActions || !library.length" @click="drawCard()">Draw</button>
               <button type="button" :disabled="openingHandButtonDisabled || openingHandActionBusy" @click="drawStartingHand()">{{ openingHandButtonLabel }}</button>
               <button
                 v-if="hasDrawnOpeningHand"
@@ -1330,10 +1443,10 @@ function changeFormat(nextFormat) {
               >
                 {{ hasKeptOpeningHand ? "Hand kept" : "Keep hand" }}
               </button>
-              <button type="button" :disabled="!library.length" @click="millCard()">Mill</button>
-              <button type="button" :disabled="!library.length || isLibraryActionBusy" @click="beginLibraryAction('scry')">Scry 1</button>
-              <button type="button" :disabled="!library.length || isLibraryActionBusy" @click="beginLibraryAction('surveil')">Surveil 1</button>
-              <button type="button" :disabled="library.length < 2" @click="shuffleLibrary()">Shuffle</button>
+              <button type="button" :disabled="!canUseLiveGameActions || !library.length" @click="millCard()">Mill</button>
+              <button type="button" :disabled="!canUseLiveGameActions || !library.length || isLibraryActionBusy" @click="beginLibraryAction('scry')">Scry 1</button>
+              <button type="button" :disabled="!canUseLiveGameActions || !library.length || isLibraryActionBusy" @click="beginLibraryAction('surveil')">Surveil 1</button>
+              <button type="button" :disabled="!canUseLiveGameActions || library.length < 2" @click="shuffleLibrary()">Shuffle</button>
             </div>
           </div>
 
@@ -1361,7 +1474,7 @@ function changeFormat(nextFormat) {
                   '--stack-index': index,
                   zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                 } : undefined"
-                :draggable="!multiplayerMode || card.owner === 'local'"
+                :draggable="canUseLiveGameActions && (!multiplayerMode || card.owner === 'local')"
                 @dragstart="draggedCardId = multiplayerMode && card.owner !== 'local' ? null : card.gameId"
                 @dragend="draggedCardId = null"
                 @dragover.prevent.stop
@@ -1392,38 +1505,41 @@ function changeFormat(nextFormat) {
                   type="button"
                   :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
                   :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                  :disabled="!canUseLiveGameActions"
                   @click.stop="toggleFaceDown(card)"
                 >
                   {{ card.faceDown ? "↑" : "↓" }}
                 </button>
                 <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
-                  <button class="tap-button" type="button" @click="toggleTapped(card)">
+                  <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
                     {{ card.tapped ? "Untap" : "Tap" }}
                   </button>
                   <button
                     v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
                     class="tap-button"
                     type="button"
+                    :disabled="!canUseLiveGameActions"
                     @click="toggleFaceDown(card)"
                   >
                     {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                   </button>
-                  <button class="tap-button" type="button" @click="selectCardForGrouping(card, $event)">
+                  <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
                     {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                   </button>
-                  <button v-if="card.groupId" class="tap-button" type="button" @click="ungroupCard(card, $event)">Ungroup</button>
+                  <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
                   <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                   <select
                     v-if="!card.faceDown && card.faces?.length > 1"
                     :id="`face-${card.gameId}`"
                     :value="card.faceIndex || 0"
+                    :disabled="!canUseLiveGameActions"
                     @change="changeFace(card, Number($event.target.value)); closeCardActionMenu($event)"
                   >
                     <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                   </select>
                   <label :for="`move-${card.gameId}`">Move to</label>
-                  <select :id="`move-${card.gameId}`" :value="card.zone" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
+                  <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
                     <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
                       {{ destination.label }}
                     </option>
@@ -1431,15 +1547,15 @@ function changeFormat(nextFormat) {
                   <form class="counter-form" @submit.prevent="addCounter(card); closeCardActionMenu($event)">
                     <label :for="`counter-${card.gameId}`">Add a counter</label>
                     <div>
-                      <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" />
-                      <button type="submit">Add</button>
+                      <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
+                      <button type="submit" :disabled="!canUseLiveGameActions">Add</button>
                     </div>
                   </form>
                   <div v-if="card.counters.length" class="counter-list">
                     <div v-for="counter in card.counters" :key="counter.name">
                       <span>{{ counter.name }}: {{ counter.count }}</span>
-                      <button type="button" :aria-label="`Remove one ${counter.name} counter`" @click="changeCounter(card, counter, -1)">−</button>
-                      <button type="button" :aria-label="`Add one ${counter.name} counter`" @click="changeCounter(card, counter, 1)">+</button>
+                      <button type="button" :disabled="!canUseLiveGameActions" :aria-label="`Remove one ${counter.name} counter`" @click="changeCounter(card, counter, -1)">−</button>
+                      <button type="button" :disabled="!canUseLiveGameActions" :aria-label="`Add one ${counter.name} counter`" @click="changeCounter(card, counter, 1)">+</button>
                     </div>
                   </div>
                 </details>

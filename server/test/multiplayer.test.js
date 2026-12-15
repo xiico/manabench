@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { applyAction, peekLibrary, publicState, startGame } = require("../src/multiplayer");
+const { applyAction, expirePriorityWindow, peekLibrary, publicState, startGame } = require("../src/multiplayer");
 
 function createRoom() {
   const cards = (prefix) => [
@@ -36,9 +36,30 @@ function createRoom() {
   };
 }
 
+function startReadyGame(room) {
+  startGame(room);
+  for (const player of room.game.players) {
+    player.openingHandDrawn = true;
+    player.openingHandKept = true;
+  }
+}
+
+function advanceToNextFlowStep(room) {
+  const { flow } = room.game;
+  if (!flow.priorityPlayerId) {
+    applyAction(room, flow.activePlayerId, { type: "flow-advance" });
+    return;
+  }
+  const startingStepIndex = flow.stepIndex;
+  applyAction(room, flow.priorityPlayerId, { type: "flow-pass-priority" });
+  if (room.game.flow.stepIndex === startingStepIndex) {
+    applyAction(room, room.game.flow.priorityPlayerId, { type: "flow-pass-priority" });
+  }
+}
+
 test("private hands, libraries, and face-down cards stay hidden from the opponent", () => {
   const room = createRoom();
-  startGame(room);
+  startReadyGame(room);
 
   applyAction(room, "alpha", { type: "draw", count: 1 });
   const bravoView = publicState(room, "bravo");
@@ -57,7 +78,7 @@ test("private hands, libraries, and face-down cards stay hidden from the opponen
 
 test("game actions update shared state and cannot modify another player's cards", () => {
   const room = createRoom();
-  startGame(room);
+  startReadyGame(room);
 
   applyAction(room, "alpha", { type: "draw", count: 1 });
   const handCard = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
@@ -97,9 +118,26 @@ test("opening hands redraw fewer cards after a mulligan and stop after keeping",
   assert.throws(() => applyAction(room, "alpha", { type: "keep-hand" }), /before keeping/);
 });
 
+test("a player cannot take game actions until they keep their opening hand", () => {
+  const room = createRoom();
+  room.players.alpha.deck.cards[0].quantity = 10;
+  startGame(room);
+
+  applyAction(room, "alpha", { type: "opening-hand" });
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "draw", count: 1 }),
+    /Keep your opening hand/
+  );
+  assert.throws(() => peekLibrary(room, "alpha", "scry"), /Keep your opening hand/);
+
+  applyAction(room, "alpha", { type: "keep-hand" });
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  assert.equal(room.game.cards.filter((card) => card.ownerId === "alpha" && card.zone === "hand").length, 8);
+});
+
 test("scry and surveil inspect only the player's top card and resolve valid choices", () => {
   const room = createRoom();
-  startGame(room);
+  startReadyGame(room);
 
   const alpha = room.game.players.find((player) => player.userId === "alpha");
   const bravo = room.game.players.find((player) => player.userId === "bravo");
@@ -131,7 +169,7 @@ test("scry and surveil inspect only the player's top card and resolve valid choi
 
 test("a player can control their own card on the opponent battlefield and attach it to an opponent permanent", () => {
   const room = createRoom();
-  startGame(room);
+  startReadyGame(room);
 
   applyAction(room, "alpha", { type: "draw", count: 1 });
   const alphaCard = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
@@ -166,7 +204,7 @@ test("a player can control their own card on the opponent battlefield and attach
 
 test("a player cannot attach a card to an opponent card outside the battlefield", () => {
   const room = createRoom();
-  startGame(room);
+  startReadyGame(room);
 
   const alphaCard = room.game.cards.find((card) => card.ownerId === "alpha");
   const bravoCard = room.game.cards.find((card) => card.ownerId === "bravo");
@@ -177,4 +215,133 @@ test("a player cannot attach a card to an opponent card outside the battlefield"
     () => applyAction(room, "alpha", { type: "group", firstId: alphaCard.gameId, secondId: bravoCard.gameId }),
     /cannot be grouped/
   );
+});
+
+test("priority passes from the active player to the opponent before advancing the step", () => {
+  const room = createRoom();
+  startGame(room);
+
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+    if (userId === "alpha") {
+      assert.equal(room.game.flow.started, false);
+      assert.throws(
+        () => applyAction(room, room.game.flow.activePlayerId, { type: "flow-end-turn" }),
+        /Both players must keep/
+      );
+    }
+  }
+
+  const firstPlayerId = room.game.flow.activePlayerId;
+  const secondPlayerId = firstPlayerId === "alpha" ? "bravo" : "alpha";
+  assert.equal(room.game.flow.started, true);
+  assert.equal(publicState(room, "alpha").game.flow.step, "Untap step");
+  assert.equal(room.game.flow.priorityPlayerId, null);
+  assert.throws(() => applyAction(room, secondPlayerId, { type: "flow-advance" }), /Only the active player/);
+
+  applyAction(room, firstPlayerId, { type: "flow-advance" });
+  assert.equal(publicState(room, "bravo").game.flow.step, "Upkeep");
+  assert.equal(room.game.flow.priorityPlayerId, firstPlayerId);
+  assert.throws(() => applyAction(room, firstPlayerId, { type: "flow-advance" }), /Pass priority/);
+  assert.throws(
+    () => applyAction(room, secondPlayerId, { type: "flow-pass-priority" }),
+    /do not have priority/
+  );
+
+  applyAction(room, firstPlayerId, { type: "flow-pass-priority" });
+  assert.equal(room.game.flow.priorityPlayerId, secondPlayerId);
+  assert.ok(room.game.flow.priorityDeadlineAt > Date.now());
+  applyAction(room, secondPlayerId, { type: "flow-pass-priority" });
+  assert.equal(publicState(room, "alpha").game.flow.step, "Draw step");
+  assert.equal(room.game.flow.priorityPlayerId, firstPlayerId);
+  assert.equal(room.game.flow.turnNumber, 1);
+});
+
+test("only the priority holder can take game actions and their action pauses auto-pass", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, { type: "flow-advance" });
+  applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  assert.ok(room.game.flow.priorityDeadlineAt);
+  assert.throws(
+    () => applyAction(room, activePlayerId, { type: "life", amount: 1 }),
+    /do not control the game/
+  );
+
+  applyAction(room, opponentId, { type: "life", amount: 1 });
+  assert.equal(room.game.flow.priorityPlayerId, opponentId);
+  assert.equal(room.game.flow.priorityDeadlineAt, null);
+  assert.equal(room.game.players.find((player) => player.userId === opponentId).life, 21);
+  applyAction(room, opponentId, { type: "flow-pass-priority" });
+  assert.equal(publicState(room, activePlayerId).game.flow.step, "Draw step");
+});
+
+test("the opponent can hold priority and stop the response timeout", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, { type: "flow-advance" });
+  applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  applyAction(room, opponentId, { type: "flow-hold-priority" });
+
+  assert.equal(room.game.flow.priorityPlayerId, opponentId);
+  assert.equal(room.game.flow.priorityDeadlineAt, null);
+  assert.equal(publicState(room, activePlayerId).game.flow.step, "Upkeep");
+});
+
+test("an opponent priority window auto-passes at its server deadline", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  applyAction(room, activePlayerId, { type: "flow-advance" });
+  applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  const deadline = room.game.flow.priorityDeadlineAt;
+
+  assert.equal(expirePriorityWindow(room, deadline - 1), false);
+  assert.equal(room.game.flow.stepIndex, 1);
+  assert.equal(expirePriorityWindow(room, deadline), true);
+  assert.equal(publicState(room, activePlayerId).game.flow.step, "Draw step");
+  assert.equal(room.game.flow.priorityPlayerId, activePlayerId);
+  assert.equal(room.game.flow.priorityDeadlineAt, null);
+});
+
+test("turn flow only ends after cleanup", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  while (publicState(room, activePlayerId).game.flow.step !== "Cleanup") {
+    advanceToNextFlowStep(room);
+  }
+  assert.equal(publicState(room, activePlayerId).game.flow.step, "Cleanup");
+  assert.throws(
+    () => applyAction(room, activePlayerId === "alpha" ? "bravo" : "alpha", { type: "flow-end-turn" }),
+    /Only the active player/
+  );
+  applyAction(room, activePlayerId, { type: "flow-end-turn" });
+  assert.equal(room.game.flow.turnNumber, 2);
+  assert.equal(publicState(room, activePlayerId).game.flow.step, "Untap step");
 });
