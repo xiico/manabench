@@ -3,6 +3,7 @@ const express = require("express");
 const authRouter = require("./routes/auth");
 const cardsRouter = require("./routes/cards");
 const decksRouter = require("./routes/decks");
+const playersRouter = require("./routes/players");
 const { requireAuth } = require("./middleware/requireAuth");
 
 const app = express();
@@ -13,6 +14,7 @@ app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 app.use("/api/auth", authRouter);
 app.use("/api/cards", cardsRouter);
 app.use("/api/decks", requireAuth, decksRouter);
+app.use("/api/players", requireAuth, playersRouter);
 
 if (process.env.NODE_ENV === "production") {
   app.use(express.static(clientDist));

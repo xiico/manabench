@@ -1,8 +1,10 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { getPlayerDeck, getPlayerDecks, getPlayers } from "./api";
 
 const props = defineProps({
-  deck: { type: Object, required: true }
+  deck: { type: Object, required: true },
+  isAuthenticated: { type: Boolean, default: false }
 });
 
 defineEmits(["exit"]);
@@ -22,23 +24,36 @@ const zoneDefinitions = [
 ];
 
 let nextCardId = 0;
-const library = ref(
-  props.deck.cards.flatMap((card) =>
+function createLibraryCards(cards) {
+  return cards.flatMap((card) =>
     Array.from({ length: card.quantity }, () => ({
       ...card,
       gameId: `${card.scryfallId}-${nextCardId++}`,
       faceIndex: card.faceIndex || 0,
+      faceDown: false,
       tapped: false,
       counters: [],
       counterDraft: "+1/+1"
     }))
-  )
-);
+  );
+}
+
+const library = ref(createLibraryCards(props.deck.cards));
+const opponentLibrary = ref([]);
 const cardsInZones = ref([]);
 const life = ref(20);
 const draggedCardId = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
+const opponentPlayers = ref([]);
+const selectedOpponentId = ref("");
+const opponentDecks = ref([]);
+const selectedOpponentDeckId = ref("");
+const opponentDeck = ref(null);
+const isLoadingOpponents = ref(false);
+const isLoadingOpponentDecks = ref(false);
+const isLoadingOpponentDeck = ref(false);
+const opponentError = ref("");
 
 const zones = computed(() => zoneDefinitions.map((zone) => ({
   ...zone,
@@ -46,6 +61,77 @@ const zones = computed(() => zoneDefinitions.map((zone) => ({
 })));
 const localZones = computed(() => zones.value.filter((zone) => !zone.key.startsWith("opponent-") && zone.key !== "command"));
 const opponentZones = computed(() => zones.value.filter((zone) => zone.key.startsWith("opponent-")));
+const selectedOpponent = computed(() => opponentPlayers.value.find((player) => player.id === selectedOpponentId.value));
+
+onMounted(loadOpponentPlayers);
+
+async function loadOpponentPlayers() {
+  if (!props.isAuthenticated) return;
+  isLoadingOpponents.value = true;
+  opponentError.value = "";
+  try {
+    opponentPlayers.value = await getPlayers();
+  } catch (caught) {
+    opponentError.value = `Couldn't load players: ${caught.message}`;
+  } finally {
+    isLoadingOpponents.value = false;
+  }
+}
+
+async function selectOpponent(playerId) {
+  selectedOpponentId.value = playerId;
+  opponentDecks.value = [];
+  selectedOpponentDeckId.value = "";
+  opponentDeck.value = null;
+  opponentLibrary.value = [];
+  isLoadingOpponentDecks.value = false;
+  isLoadingOpponentDeck.value = false;
+  opponentError.value = "";
+  if (!playerId) return;
+
+  isLoadingOpponentDecks.value = true;
+  try {
+    const decks = await getPlayerDecks(playerId);
+    if (selectedOpponentId.value === playerId) opponentDecks.value = decks;
+  } catch (caught) {
+    if (selectedOpponentId.value === playerId) {
+      opponentError.value = `Couldn't load this player's decks: ${caught.message}`;
+    }
+  } finally {
+    if (selectedOpponentId.value === playerId) isLoadingOpponentDecks.value = false;
+  }
+}
+
+function selectOpponentDeck(deckId) {
+  selectedOpponentDeckId.value = deckId;
+  opponentDeck.value = null;
+  opponentLibrary.value = [];
+  isLoadingOpponentDeck.value = false;
+  opponentError.value = "";
+}
+
+async function loadOpponentDeck() {
+  const playerId = selectedOpponentId.value;
+  const deckId = selectedOpponentDeckId.value;
+  if (!playerId || !deckId) return;
+
+  isLoadingOpponentDeck.value = true;
+  opponentError.value = "";
+  try {
+    const deck = await getPlayerDeck(playerId, deckId);
+    if (selectedOpponentId.value !== playerId || selectedOpponentDeckId.value !== deckId) return;
+    opponentDeck.value = deck;
+    opponentLibrary.value = createLibraryCards(deck.cards);
+  } catch (caught) {
+    if (selectedOpponentId.value === playerId && selectedOpponentDeckId.value === deckId) {
+      opponentError.value = `Couldn't load this deck: ${caught.message}`;
+    }
+  } finally {
+    if (selectedOpponentId.value === playerId && selectedOpponentDeckId.value === deckId) {
+      isLoadingOpponentDeck.value = false;
+    }
+  }
+}
 
 function displayedFace(card) {
   return card.faces?.[card.faceIndex || 0] || {
@@ -54,16 +140,6 @@ function displayedFace(card) {
     typeLine: card.typeLine,
     oracleText: card.oracleText
   };
-}
-
-function copyToOpponent(card) {
-  if (card.zone?.startsWith("opponent-")) return;
-  cardsInZones.value.push({
-    ...card,
-    gameId: `${card.scryfallId}-${nextCardId++}`,
-    zone: "opponent-battlefield",
-    counters: card.counters.map((counter) => ({ ...counter }))
-  });
 }
 
 function drawCard(destination = "hand") {
@@ -166,13 +242,48 @@ function changeCounter(card, counter, amount) {
             <span class="player-kicker">OPPONENT</span>
             <h2>Opponent board</h2>
           </div>
-          <span class="waiting-badge"><span></span> Not connected</span>
+          <span class="waiting-badge"><span></span> {{ selectedOpponent?.username || "Not connected" }}</span>
+          <div class="opponent-controls">
+            <select
+              aria-label="Choose opponent"
+              :value="selectedOpponentId"
+              :disabled="!isAuthenticated || isLoadingOpponents || !opponentPlayers.length"
+              @change="selectOpponent($event.target.value)"
+            >
+              <option value="">
+                {{ !isAuthenticated ? "Sign in to choose an opponent" : isLoadingOpponents ? "Loading players…" : opponentPlayers.length ? "Choose an opponent…" : "No other players available" }}
+              </option>
+              <option v-for="player in opponentPlayers" :key="player.id" :value="player.id">{{ player.username }}</option>
+            </select>
+            <select
+              v-if="selectedOpponentId"
+              aria-label="Choose opponent deck"
+              :value="selectedOpponentDeckId"
+              :disabled="isLoadingOpponentDecks || !opponentDecks.length"
+              @change="selectOpponentDeck($event.target.value)"
+            >
+              <option value="">
+                {{ isLoadingOpponentDecks ? "Loading decks…" : opponentDecks.length ? "Choose a deck…" : "No decks available" }}
+              </option>
+              <option v-for="deckOption in opponentDecks" :key="deckOption.id" :value="deckOption.id">{{ deckOption.name }}</option>
+            </select>
+            <button
+              v-if="selectedOpponentId"
+              type="button"
+              :disabled="!selectedOpponentDeckId || isLoadingOpponentDeck || opponentDeck?.id === selectedOpponentDeckId"
+              @click="loadOpponentDeck"
+            >
+              {{ isLoadingOpponentDeck ? "Loading…" : opponentDeck?.id === selectedOpponentDeckId ? "Loaded" : "Load deck" }}
+            </button>
+          </div>
+          <span v-if="opponentError" class="opponent-error" role="alert">{{ opponentError }}</span>
         </div>
 
         <div class="opponent-board">
           <section class="opponent-library" aria-label="Opponent library hidden">
             <div class="opponent-card-back" aria-hidden="true">✳</div>
-            <span>Library · hidden</span>
+            <span>{{ opponentDeck ? opponentDeck.name : "Library · hidden" }}</span>
+            <span v-if="opponentDeck" class="opponent-library-count">{{ opponentLibrary.length }} cards loaded</span>
             <div class="opponent-life" aria-label="Opponent life total unavailable">— <span>LIFE</span></div>
           </section>
 
@@ -202,22 +313,40 @@ function changeCounter(card, counter, amount) {
                 @mouseenter="hoverCard(card)"
                 @mouseleave="clearFocusedCard(card)"
               >
-                <button class="game-card-face" type="button" :aria-label="`Inspect ${displayedFace(card).name || card.name}`" @click="inspectCard(card)">
-                  <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
-                  <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
-                  <span class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
+                <button
+                  class="game-card-face"
+                  :class="{ 'is-face-down': card.faceDown }"
+                  type="button"
+                  :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
+                  @click="inspectCard(card)"
+                >
+                  <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
+                  <template v-else>
+                    <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
+                    <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
+                    <span class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
+                  </template>
                   <span v-if="card.counters.length" class="counter-chips">
                     <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
                   </span>
+                </button>
+                <button
+                  class="face-down-toggle"
+                  type="button"
+                  :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                  :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                  @click.stop="card.faceDown = !card.faceDown"
+                >
+                  {{ card.faceDown ? "↑" : "↓" }}
                 </button>
                 <details class="game-card-tools">
                   <summary aria-label="Opponent card actions">•••</summary>
                   <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
                     {{ card.tapped ? "Untap" : "Tap" }}
                   </button>
-                  <label v-if="card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                  <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                   <select
-                    v-if="card.faces?.length > 1"
+                    v-if="!card.faceDown && card.faces?.length > 1"
                     :id="`face-${card.gameId}`"
                     :value="card.faceIndex || 0"
                     @change="card.faceIndex = Number($event.target.value)"
@@ -238,7 +367,7 @@ function changeCounter(card, counter, amount) {
                 </details>
               </article>
             </div>
-            <p v-else class="opponent-zone-empty">Copy a card from your side to test this zone.</p>
+            <p v-else class="opponent-zone-empty">No cards in this zone.</p>
           </section>
         </div>
       </section>
@@ -290,22 +419,40 @@ function changeCounter(card, counter, amount) {
               @mouseenter="hoverCard(card)"
               @mouseleave="clearFocusedCard(card)"
             >
-              <button class="game-card-face" type="button" :aria-label="`Inspect ${displayedFace(card).name || card.name}`" @click="inspectCard(card)">
-                <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
-                <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
-                <span class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
+              <button
+                class="game-card-face"
+                :class="{ 'is-face-down': card.faceDown }"
+                type="button"
+                :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${displayedFace(card).name || card.name}`"
+                @click="inspectCard(card)"
+              >
+                <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
+                <template v-else>
+                  <img v-if="displayedFace(card).imageUrl" class="game-card-image" :src="displayedFace(card).imageUrl" :alt="displayedFace(card).name || card.name" loading="lazy" />
+                  <span v-else class="game-card-placeholder" aria-hidden="true">✳</span>
+                  <span class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
+                </template>
                 <span v-if="card.counters.length" class="counter-chips">
                   <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
                 </span>
+              </button>
+              <button
+                class="face-down-toggle"
+                type="button"
+                :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                :title="card.faceDown ? 'Turn face up' : 'Turn face down'"
+                @click.stop="card.faceDown = !card.faceDown"
+              >
+                {{ card.faceDown ? "↑" : "↓" }}
               </button>
               <details class="game-card-tools">
                 <summary aria-label="Card actions">•••</summary>
                 <button class="tap-button" type="button" @click="card.tapped = !card.tapped">
                   {{ card.tapped ? "Untap" : "Tap" }}
                 </button>
-                <label v-if="card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                 <select
-                  v-if="card.faces?.length > 1"
+                  v-if="!card.faceDown && card.faces?.length > 1"
                   :id="`face-${card.gameId}`"
                   :value="card.faceIndex || 0"
                   @change="card.faceIndex = Number($event.target.value)"
@@ -325,9 +472,6 @@ function changeCounter(card, counter, amount) {
                     <button type="submit">Add</button>
                   </div>
                 </form>
-                <button class="tap-button copy-opponent-button" type="button" @click="copyToOpponent(card)">
-                  Copy to opponent battlefield
-                </button>
                 <div v-if="card.counters.length" class="counter-list">
                   <div v-for="counter in card.counters" :key="counter.name">
                     <span>{{ counter.name }}: {{ counter.count }}</span>
@@ -348,13 +492,14 @@ function changeCounter(card, counter, amount) {
         >
           <header class="zone-heading"><h3>Card preview</h3></header>
           <div v-if="focusedCard" class="preview-frame">
+            <div v-if="focusedCard.faceDown" class="preview-card-back" role="img" aria-label="Face-down card">✳</div>
             <img
-              v-if="displayedFace(focusedCard).imageUrl"
+              v-else-if="displayedFace(focusedCard).imageUrl"
               class="preview-card-image"
               :src="displayedFace(focusedCard).imageUrl"
               :alt="displayedFace(focusedCard).name || focusedCard.name"
             />
-            <p v-else class="preview-empty">No image available.</p>
+            <p v-else-if="!focusedCard.faceDown" class="preview-empty">No image available.</p>
             <button
               v-if="pinnedCardId"
               class="preview-close"

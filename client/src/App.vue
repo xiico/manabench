@@ -226,7 +226,7 @@ async function saveCurrentDeck() {
 </script>
 
 <template>
-  <PlaytestBoard v-if="playtestDeck" :deck="playtestDeck" @exit="playtestDeck = null" />
+  <PlaytestBoard v-if="playtestDeck" :deck="playtestDeck" :is-authenticated="Boolean(user)" @exit="playtestDeck = null" />
   <div v-else class="page-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="ManaBench home">

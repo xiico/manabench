@@ -57,6 +57,18 @@ export function getDecks() {
   return request("/api/decks");
 }
 
+export function getPlayers() {
+  return request("/api/players");
+}
+
+export function getPlayerDecks(playerId) {
+  return request(`/api/players/${encodeURIComponent(playerId)}/decks`);
+}
+
+export function getPlayerDeck(playerId, deckId) {
+  return request(`/api/players/${encodeURIComponent(playerId)}/decks/${encodeURIComponent(deckId)}`);
+}
+
 export function getDeck(id) {
   return request(`/api/decks/${id}`);
 }

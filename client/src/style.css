@@ -147,15 +147,21 @@ h1 span { color: var(--accent); }
 .opponent-heading h2 { margin: 3px 0 0; color: #e8e8dc; font-family: "Playfair Display", serif; font-size: 16px; font-weight: 500; }
 .waiting-badge { display: flex; align-items: center; gap: 7px; color: #879287; font-size: 9px; }
 .waiting-badge span { width: 7px; height: 7px; border-radius: 50%; background: #7e8b7b; }
+.opponent-controls { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+.opponent-controls select, .opponent-controls button { max-width: 150px; min-width: 96px; height: 24px; padding: 3px 6px; border: 1px solid #3d4c40; border-radius: 4px; color: #d8ddcf; background: #111a14; font-size: 8px; }
+.opponent-controls button { min-width: 58px; border-color: #52634a; color: var(--accent); }
+.opponent-controls button:disabled { cursor: not-allowed; opacity: .55; }
+.opponent-controls button:hover:not(:disabled) { border-color: var(--accent); background: #c6e47b14; }
+.opponent-error { position: absolute; z-index: 6; top: 38px; right: 13px; max-width: min(320px, 60vw); padding: 4px 7px; border: 1px solid #784d42; border-radius: 4px; color: #f0a996; background: #341f1b; font-size: 8px; }
 .opponent-life { display: flex; min-width: 46px; flex-direction: column; align-items: center; justify-content: center; margin-top: auto; padding-top: 5px; border-top: 1px solid #a6b58c40; color: #d8e6c6; font-family: "DM Mono", monospace; font-size: 18px; text-align: center; }
 .opponent-life span { display: block; color: #899786; font-size: 7px; letter-spacing: 1px; }
 .opponent-library, .opponent-zone { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: auto; padding: 5px; border: 1px solid #a6b58c40; border-radius: 6px; background: #101a1470; }
 .opponent-library { grid-area: 3 / 1; align-items: center; justify-content: center; gap: 5px; color: #9aa692; font-size: 7px; text-align: center; }
 .opponent-library .opponent-life { width: 100%; }
+.opponent-library-count { color: #829083; font-size: 6px; }
 .opponent-library .opponent-card-back { width: 31px; height: 43px; }
 .opponent-zone .zone-heading { margin-bottom: 3px; }
 .opponent-zone .zone-heading h3 { font-size: 7px; letter-spacing: .8px; }
-.zone-opponent-exile { grid-area: 2 / 1; }
 .zone-opponent-exile { grid-area: 2 / 1; }
 .zone-opponent-battlefield { grid-area: 2 / 2; }
 .zone-opponent-combat { grid-area: 3 / 2; margin-bottom: calc(0px - var(--zone-gap)); border-bottom: 0; border-radius: 6px 6px 0 0; background: #111b1599; }
@@ -205,6 +211,9 @@ h1 span { color: var(--accent); }
 .game-card { position: relative; width: clamp(62px, 7.2vw, 94px); flex: 0 0 auto; }
 .game-card-face { position: relative; display: block; width: 100%; overflow: hidden; padding: 0; aspect-ratio: .715; border: 1px solid #b7c19d80; border-radius: 6px; background: #202a21; box-shadow: 0 3px 9px #0008; cursor: pointer; }
 .game-card-face:hover { border-color: var(--accent); box-shadow: 0 0 0 2px #c6e47b55, 0 5px 13px #000a; }
+.face-down-card-back, .preview-card-back { display: grid; place-items: center; border: 1px solid #a9b88e99; color: var(--accent); background: repeating-linear-gradient(45deg, #263725, #263725 4px, #1d2b1f 4px, #1d2b1f 8px); }
+.face-down-card-back { width: 100%; height: 100%; font-size: clamp(12px, 2vw, 22px); }
+.preview-card-back { height: 100%; max-height: 100%; aspect-ratio: .715; border-radius: 7px; font-size: 30px; box-shadow: 0 4px 14px #000b; }
 .game-card-image { display: block; width: 100%; height: 100%; object-fit: cover; }
 .game-card-placeholder { width: 100%; height: 100%; display: grid; place-items: center; color: var(--accent); background: #2b382f; }
 .game-card-name { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 12px 4px 4px; color: #fff; background: linear-gradient(transparent, #090d0bea); font-size: 7px; line-height: 1.2; text-align: left; text-overflow: ellipsis; }
@@ -214,6 +223,8 @@ h1 span { color: var(--accent); }
 .game-card-tools { position: absolute; z-index: 5; top: 3px; right: 3px; }
 .game-card-tools summary { width: 19px; height: 19px; overflow: hidden; border: 1px solid #d5e0c599; border-radius: 50%; color: #fff; background: #111a14de; font-size: 11px; line-height: 16px; text-align: center; cursor: pointer; list-style: none; }
 .game-card-tools summary::-webkit-details-marker { display: none; }
+.face-down-toggle { position: absolute; z-index: 4; top: 25px; right: 3px; display: grid; width: 19px; height: 19px; place-items: center; padding: 0; border: 1px solid #d5e0c599; border-radius: 50%; color: #fff; background: #111a14de; font-size: 12px; line-height: 1; cursor: pointer; }
+.face-down-toggle:hover, .face-down-toggle:focus-visible { border-color: var(--accent); color: var(--accent); }
 .game-card-tools[open] { right: 0; left: 0; padding: 6px; border: 1px solid #708064; border-radius: 5px; background: #131c16f5; box-shadow: 0 5px 15px #000b; }
 .game-card-tools[open] summary { margin-left: auto; }
 .game-card-tools label { display: block; margin: 5px 0 3px; color: #a9b39f; font-size: 8px; }
@@ -266,8 +277,14 @@ h1 span { color: var(--accent); }
   .playtest-title strong { font-size: 9px; }
   .local-only-badge { padding: 5px 6px; font-size: 7px; }
   .playtest-shell { height: auto; min-height: 100vh; overflow: visible; }
-  .game-table { --zone-gap: 4px; min-height: calc(100vh - 58px); flex: 1 0 auto; grid-template-columns: minmax(52px, .6fr) minmax(0, 2.4fr) minmax(82px, 1fr); grid-template-rows: 30px minmax(90px, .9fr) minmax(110px, 1fr) minmax(90px, .85fr) minmax(105px, 1.3fr) minmax(120px, .95fr); padding: 4px; overflow: hidden; }
-  .opponent-heading { gap: 5px; }
+  .game-table { --zone-gap: 4px; min-height: calc(100vh - 58px); flex: 1 0 auto; grid-template-columns: minmax(52px, .6fr) minmax(0, 2.4fr) minmax(82px, 1fr); grid-template-rows: 54px minmax(90px, .9fr) minmax(110px, 1fr) minmax(90px, .85fr) minmax(105px, 1.3fr) minmax(120px, .95fr); padding: 4px; overflow: hidden; }
+  .opponent-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1fr 1fr; gap: 2px 5px; }
+  .opponent-heading > div:first-child { grid-column: 1; grid-row: 1; }
+  .opponent-heading .waiting-badge { grid-column: 2; grid-row: 1; justify-self: end; }
+  .opponent-controls { grid-column: 1 / -1; grid-row: 2; justify-self: end; gap: 3px; margin-left: 0; }
+  .opponent-controls select { width: clamp(74px, 25vw, 120px); min-width: 0; max-width: 120px; }
+  .opponent-controls button { width: 60px; min-width: 60px; }
+  .opponent-error { top: 56px; right: 4px; }
   .opponent-heading h2 { margin-top: 2px; font-size: 13px; }
   .opponent-life { min-width: 34px; font-size: 14px; }
   .opponent-library, .opponent-zone { padding: 3px; }
