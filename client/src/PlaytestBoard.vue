@@ -26,7 +26,7 @@ const zoneDefinitions = [
 
 let nextCardId = 0;
 function createLibraryCards(cards) {
-  return cards.flatMap((card) =>
+  const libraryCards = cards.flatMap((card) =>
     Array.from({ length: card.quantity }, () => ({
       ...card,
       gameId: `${card.scryfallId}-${nextCardId++}`,
@@ -37,6 +37,7 @@ function createLibraryCards(cards) {
       counterDraft: "+1/+1"
     }))
   );
+  return shuffleCards(libraryCards);
 }
 
 const library = ref(createLibraryCards(props.deck.cards));
@@ -168,10 +169,19 @@ function millCard() {
 }
 
 function shuffleLibrary(source = library) {
-  for (let index = source.value.length - 1; index > 0; index -= 1) {
+  shuffleCards(source.value);
+}
+
+function shuffleOpponentLibrary() {
+  shuffleLibrary(opponentLibrary);
+}
+
+function shuffleCards(cards) {
+  for (let index = cards.length - 1; index > 0; index -= 1) {
     const swapIndex = Math.floor(Math.random() * (index + 1));
-    [source.value[index], source.value[swapIndex]] = [source.value[swapIndex], source.value[index]];
+    [cards[index], cards[swapIndex]] = [cards[swapIndex], cards[index]];
   }
+  return cards;
 }
 
 function drawOpponentCard() {
@@ -309,7 +319,7 @@ function changeCounter(card, counter, amount) {
               <button type="button" :disabled="!opponentLibrary.length" @click="drawOpponentCard()">Draw</button>
               <button type="button" :disabled="!opponentLibrary.length" @click="drawOpponentStartingHand()">Draw 7</button>
               <button type="button" :disabled="!opponentLibrary.length" @click="millOpponentCard()">Mill</button>
-              <button type="button" :disabled="opponentLibrary.length < 2" @click="shuffleLibrary(opponentLibrary)">Shuffle</button>
+              <button type="button" :disabled="opponentLibrary.length < 2" @click="shuffleOpponentLibrary">Shuffle</button>
             </div>
             <div class="opponent-life" aria-label="Opponent life total unavailable">— <span>LIFE</span></div>
           </section>
