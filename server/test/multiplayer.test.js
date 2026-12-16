@@ -446,6 +446,37 @@ test("only the priority holder can take game actions and their action pauses aut
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Draw step");
 });
 
+test("a player can move their own card to their graveyard without priority", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, { type: "flow-advance" });
+  applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  const card = room.game.cards.find((item) => item.ownerId === activePlayerId && item.zone === "hand");
+  const priorityPlayerId = room.game.flow.priorityPlayerId;
+  const priorityDeadlineAt = room.game.flow.priorityDeadlineAt;
+
+  applyAction(room, activePlayerId, { type: "move", gameId: card.gameId, zone: "graveyard" });
+
+  assert.equal(card.zone, "graveyard");
+  assert.equal(room.game.flow.priorityPlayerId, priorityPlayerId);
+  assert.equal(room.game.flow.priorityDeadlineAt, priorityDeadlineAt);
+  assert.throws(
+    () => applyAction(room, activePlayerId, {
+      type: "move",
+      gameId: room.game.cards.find((item) => item.ownerId === opponentId).gameId,
+      zone: "graveyard"
+    }),
+    /cannot be moved/
+  );
+});
+
 test("the opponent can hold priority and stop the response timeout", () => {
   const room = createRoom();
   startGame(room);

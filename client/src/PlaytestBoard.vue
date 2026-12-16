@@ -383,6 +383,8 @@ const canUseLiveGameActions = computed(() => {
   const controllerId = liveGameFlow.value.priorityPlayerId || liveGameFlow.value.activePlayerId;
   return controllerId === liveOwnPlayer.value?.id;
 });
+const canMoveLiveCardsToGraveyard = computed(() => Boolean(isLiveGame.value &&
+  hasKeptOpeningHand.value && !isUndoPending.value && !isLiveUndoPreviewing.value));
 const openingHandMulliganCount = computed(() => isLiveGame.value
   ? liveOwnPlayer.value?.mulliganCount || 0
   : mulliganCount.value);
@@ -1286,7 +1288,8 @@ function millOpponentCard() {
 
 function moveCard(card, zone, position = null) {
   if (isLiveGame.value) {
-    if (!canUseLiveGameActions.value || card.owner !== "local") return;
+    const canMoveToGraveyard = zone === "graveyard" && canMoveLiveCardsToGraveyard.value;
+    if ((!canUseLiveGameActions.value && !canMoveToGraveyard) || card.owner !== "local") return;
     submitLiveAction({ type: "move", gameId: card.gameId, zone, ...(position ? { position } : {}) });
     return;
   }
@@ -1329,7 +1332,8 @@ function removeCardFromCollections(card) {
 }
 
 function startCardDrag(card, event) {
-  const canDrag = canUseLiveGameActions.value && (!multiplayerMode.value || card.owner === "local");
+  const canDrag = (canUseLiveGameActions.value || canMoveLiveCardsToGraveyard.value) &&
+    (!multiplayerMode.value || card.owner === "local");
   draggedCardId.value = canDrag ? card.gameId : null;
   draggedCardElement.value = canDrag ? event.currentTarget : null;
 }
@@ -1340,7 +1344,8 @@ function clearDraggedCard() {
 }
 
 function dropOnZone(zone, event) {
-  if (!canUseLiveGameActions.value) {
+  const canMoveToGraveyard = zone === "graveyard" && canMoveLiveCardsToGraveyard.value;
+  if (!canUseLiveGameActions.value && !canMoveToGraveyard) {
     clearDraggedCard();
     return;
   }
@@ -1824,7 +1829,7 @@ function changeFormat(nextFormat) {
                     '--stack-index': index,
                     zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                   } : undefined"
-                  :draggable="canUseLiveGameActions && (!multiplayerMode || card.owner === 'local')"
+                  :draggable="(canUseLiveGameActions || canMoveLiveCardsToGraveyard) && (!multiplayerMode || card.owner === 'local')"
                   @dragstart="startCardDrag(card, $event)"
                   @dragend="clearDraggedCard"
                   @dragover.prevent.stop
@@ -1890,8 +1895,8 @@ function changeFormat(nextFormat) {
                       <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                     </select>
                     <label :for="`move-${card.gameId}`">Move to</label>
-                    <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
-                      <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
+                    <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveLiveCardsToGraveyard" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
+                      <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="!canUseLiveGameActions && destination.key !== card.zone && destination.key !== 'graveyard'">
                         {{ destination.label }}
                       </option>
                     </select>
@@ -2019,7 +2024,7 @@ function changeFormat(nextFormat) {
                   '--stack-index': index,
                   zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                 } : undefined"
-                :draggable="canUseLiveGameActions && (!multiplayerMode || card.owner === 'local')"
+                :draggable="(canUseLiveGameActions || canMoveLiveCardsToGraveyard) && (!multiplayerMode || card.owner === 'local')"
                 @dragstart="startCardDrag(card, $event)"
                 @dragend="clearDraggedCard"
                 @dragover.prevent.stop
@@ -2085,8 +2090,8 @@ function changeFormat(nextFormat) {
                     <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                   </select>
                   <label :for="`move-${card.gameId}`">Move to</label>
-                  <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
-                    <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key">
+                  <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveLiveCardsToGraveyard" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
+                    <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="!canUseLiveGameActions && destination.key !== card.zone && destination.key !== 'graveyard'">
                       {{ destination.label }}
                     </option>
                   </select>

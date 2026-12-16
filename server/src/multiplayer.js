@@ -480,7 +480,9 @@ function applyAction(room, userId, action) {
   if (!player) throw new Error("You are not in that game.");
   const handSetupActions = ["opening-hand", "keep-hand"];
   const flowActions = ["flow-advance", "flow-pass-priority", "flow-hold-priority", "flow-end-turn"];
-  if (!handSetupActions.includes(action.type) && !flowActions.includes(action.type)) {
+  const movingOwnCardToGraveyard = action.type === "move" && action.zone === "graveyard";
+  if (!handSetupActions.includes(action.type) && !flowActions.includes(action.type) &&
+    !movingOwnCardToGraveyard) {
     assertGameActionControl(room, userId);
   }
 
