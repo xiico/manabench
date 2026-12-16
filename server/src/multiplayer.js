@@ -200,8 +200,7 @@ function expirePriorityWindow(room, now = Date.now()) {
   return true;
 }
 
-function publicState(room, viewerId) {
-  const game = room.game;
+function publicGameSnapshot(room, game, viewerId) {
   const players = Object.values(room.players).map((player) => {
     const state = game?.players.find((item) => item.userId === player.userId);
     return {
@@ -249,21 +248,10 @@ function publicState(room, viewerId) {
     });
 
   return {
-    code: room.code,
-    status: room.status,
-    revision: room.revision,
     players,
     game: game ? {
       format: game.format,
       cards,
-      undo: {
-        available: Math.max(0, (room.gameHistory?.length || 1) - 1),
-        pending: room.pendingUndo ? {
-          requestedBy: room.pendingUndo.requestedBy,
-          requesterName: room.players[room.pendingUndo.requestedBy]?.username || "Opponent",
-          actionCount: room.pendingUndo.actionCount
-        } : null
-      },
       flow: {
         started: game.flow.started,
         activePlayerId: game.flow.activePlayerId,
@@ -279,6 +267,46 @@ function publicState(room, viewerId) {
         canEndTurn: game.flow.stepIndex === flowSteps.length - 1
       }
     } : null
+  };
+}
+
+function publicState(room, viewerId) {
+  const snapshot = publicGameSnapshot(room, room.game, viewerId);
+  return {
+    code: room.code,
+    status: room.status,
+    revision: room.revision,
+    players: snapshot.players,
+    game: snapshot.game ? {
+      ...snapshot.game,
+      undo: {
+        available: Math.max(0, (room.gameHistory?.length || 1) - 1),
+        pending: room.pendingUndo ? {
+          requestedBy: room.pendingUndo.requestedBy,
+          requesterName: room.players[room.pendingUndo.requestedBy]?.username || "Opponent",
+          actionCount: room.pendingUndo.actionCount,
+          preview: publicGameSnapshot(
+            room,
+            room.gameHistory[room.pendingUndo.targetIndex].game,
+            viewerId
+          )
+        } : null
+      }
+    } : null
+  };
+}
+
+function getUndoPreview(room, userId, actionCount) {
+  if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
+  if (room.pendingUndo) throw new Error("A rewind request is already pending.");
+  if (room.game.flow.activePlayerId !== userId) throw new Error("Only the active player can preview a rewind.");
+  const available = Math.max(0, (room.gameHistory?.length || 1) - 1);
+  if (!Number.isInteger(actionCount) || actionCount < 1 || actionCount > available) {
+    throw new Error("Choose a valid number of actions to rewind.");
+  }
+  return {
+    revision: room.revision,
+    ...publicGameSnapshot(room, room.gameHistory[room.gameHistory.length - 1 - actionCount].game, userId)
   };
 }
 
@@ -959,15 +987,29 @@ function attachMultiplayer(io) {
     socket.on("game:undo-request", (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const actionCount = payload && typeof payload === "object" ? payload.actionCount : null;
+      const expectedRevision = payload && typeof payload === "object" ? payload.expectedRevision : null;
       try {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
+        if (expectedRevision !== room.revision) throw new Error("The game changed. Preview the rewind again.");
         requestUndo(room, currentPlayer.userId, actionCount);
         syncPriorityTimer(io, room);
         reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
         broadcastRoom(io, room);
       } catch (error) {
         reply(ack, { ok: false, error: error.message || "Could not request a rewind." });
+      }
+    });
+
+    socket.on("game:undo-preview", (payload = {}, ack) => {
+      const code = payload && typeof payload === "object" ? payload.code : "";
+      const actionCount = payload && typeof payload === "object" ? payload.actionCount : null;
+      try {
+        const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
+        if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
+        reply(ack, { ok: true, preview: getUndoPreview(room, currentPlayer.userId, actionCount) });
+      } catch (error) {
+        reply(ack, { ok: false, error: error.message || "Could not preview that rewind." });
       }
     });
 
@@ -1047,6 +1089,7 @@ module.exports = {
   attachMultiplayer,
   applyAction,
   expirePriorityWindow,
+  getUndoPreview,
   peekLibrary,
   publicState,
   requestUndo,

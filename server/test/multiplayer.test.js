@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   applyAction,
   expirePriorityWindow,
+  getUndoPreview,
   peekLibrary,
   publicState,
   requestUndo,
@@ -150,7 +151,10 @@ test("remote rewind requests freeze actions and require opponent confirmation", 
   assert.equal(publicState(room, activePlayerId).game.undo.available, 6);
 
   requestUndo(room, activePlayerId, 2);
-  assert.equal(publicState(room, opponentId).game.undo.pending.actionCount, 2);
+  const pendingUndo = publicState(room, opponentId).game.undo.pending;
+  assert.equal(pendingUndo.actionCount, 2);
+  assert.equal(pendingUndo.preview.players.find((player) => player.isSelf).life, 20);
+  assert.equal(pendingUndo.preview.game.cards.some((card) => card.ownerId === activePlayerId && card.zone === "opponent-hand"), false);
   assert.throws(() => applyAction(room, activePlayerId, { type: "life", amount: 1 }), /rewind request is pending/);
   assert.throws(() => respondToUndo(room, activePlayerId, true), /Only the opponent/);
   respondToUndo(room, opponentId, true);
@@ -158,6 +162,26 @@ test("remote rewind requests freeze actions and require opponent confirmation", 
   assert.equal(room.game.players.find((player) => player.userId === activePlayerId).life, 20);
   assert.equal(room.pendingUndo, null);
   assert.equal(publicState(room, activePlayerId).game.undo.available, 4);
+});
+
+test("remote rewind previews show the selected historical board without revealing opponent hands", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, { type: "life", amount: 3 });
+  applyAction(room, activePlayerId, { type: "life", amount: -1 });
+
+  const preview = getUndoPreview(room, activePlayerId, 1);
+  assert.equal(preview.revision, room.revision);
+  assert.equal(preview.players.find((player) => player.isSelf).life, 23);
+  assert.equal(preview.game.cards.some((card) => card.ownerId === opponentId && card.zone === "opponent-hand"), false);
+  assert.throws(() => getUndoPreview(room, opponentId, 1), /Only the active player/);
 });
 
 test("rejecting a rewind request leaves the game unchanged", () => {

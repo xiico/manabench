@@ -32,7 +32,9 @@ const isLiveConnected = ref(false);
 const isLiveBusy = ref(false);
 const isLiveFlowBusy = ref(false);
 const isUndoBusy = ref(false);
-const undoActionCount = ref(1);
+const undoActionCount = ref(0);
+const liveUndoPreview = ref(null);
+const liveUndoPreviewCode = ref("");
 const prioritySecondsRemaining = ref(0);
 const priorityTimeRemainingMs = ref(0);
 let liveConnectionPromise = null;
@@ -270,6 +272,7 @@ const localRedoAvailable = computed(() => !isLiveGame.value &&
   localHistory.value.index < localHistory.value.entries.length - 1);
 const liveUndo = computed(() => multiplayerRoom.value?.game?.undo);
 const isUndoPending = computed(() => Boolean(liveUndo.value?.pending));
+const isLiveUndoPreviewing = computed(() => Boolean(liveUndoPreview.value && !isUndoPending.value));
 const canRequestUndo = computed(() => Boolean(isLiveGame.value &&
   liveOwnPlayer.value?.id === liveGameFlow.value?.activePlayerId &&
   (liveUndo.value?.available || 0) > 0 && !isUndoPending.value));
@@ -327,16 +330,25 @@ const liveOwnPlayer = computed(() => multiplayerRoom.value?.players.find((player
 const liveOpponent = computed(() => multiplayerRoom.value?.players.find((player) => !player.isSelf));
 const isLiveGame = computed(() => multiplayerMode.value && Boolean(multiplayerRoom.value?.game));
 const liveGameFlow = computed(() => multiplayerRoom.value?.game?.flow);
+const liveDisplayFlow = computed(() => liveUndoPreview.value?.game?.flow || liveGameFlow.value);
 const liveFlowPlayer = computed(() => multiplayerRoom.value?.players.find((player) =>
   player.id === liveGameFlow.value?.activePlayerId
 ));
 const livePriorityPlayer = computed(() => multiplayerRoom.value?.players.find((player) =>
   player.id === liveGameFlow.value?.priorityPlayerId
 ));
+const liveDisplayFlowPlayer = computed(() => multiplayerRoom.value?.players.find((player) =>
+  player.id === liveDisplayFlow.value?.activePlayerId
+));
+const liveDisplayPriorityPlayer = computed(() => multiplayerRoom.value?.players.find((player) =>
+  player.id === liveDisplayFlow.value?.priorityPlayerId
+));
+const liveDisplayOwnPlayer = computed(() => liveUndoPreview.value?.players.find((player) => player.isSelf) ||
+  liveOwnPlayer.value);
 const canControlLiveFlow = computed(() => Boolean(liveGameFlow.value?.started &&
-  liveFlowPlayer.value?.isSelf));
+  liveFlowPlayer.value?.isSelf && !isLiveUndoPreviewing.value));
 const canPassLivePriority = computed(() => Boolean(liveGameFlow.value?.started &&
-  livePriorityPlayer.value?.isSelf));
+  livePriorityPlayer.value?.isSelf && !isLiveUndoPreviewing.value));
 const canEndLiveTurn = computed(() => Boolean(canControlLiveFlow.value &&
   (canPassLivePriority.value || (liveGameFlow.value?.canEndTurn && !liveGameFlow.value?.hasPriority))));
 const priorityTimeProgress = computed(() => {
@@ -351,7 +363,7 @@ const hasKeptOpeningHand = computed(() => isLiveGame.value
   : openingHandKept.value);
 const canUseLiveGameActions = computed(() => {
   if (!isLiveGame.value) return true;
-  if (isUndoPending.value) return false;
+  if (isUndoPending.value || isLiveUndoPreviewing.value) return false;
   if (!hasKeptOpeningHand.value) return false;
   if (!liveGameFlow.value?.started) return true;
   const controllerId = liveGameFlow.value.priorityPlayerId || liveGameFlow.value.activePlayerId;
@@ -365,6 +377,7 @@ const openingHandButtonLabel = computed(() => hasDrawnOpeningHand.value
   : "Draw 7");
 const openingHandButtonDisabled = computed(() => hasKeptOpeningHand.value ||
   isUndoPending.value ||
+  isLiveUndoPreviewing.value ||
   (hasDrawnOpeningHand.value
     ? openingHandMulliganCount.value >= 6
     : !library.value.length));
@@ -387,8 +400,12 @@ watch(() => liveGameFlow.value?.priorityDeadlineAt, (deadline) => {
 });
 
 watch(() => liveUndo.value?.available, (available) => {
-  if (!available) undoActionCount.value = 1;
-  else if (Number(undoActionCount.value) > available) undoActionCount.value = available;
+  if (isUndoPending.value) return;
+  if (!available || undoActionCount.value > available) {
+    undoActionCount.value = 0;
+    liveUndoPreview.value = null;
+    liveUndoPreviewCode.value = "";
+  }
 });
 
 onMounted(() => {
@@ -528,7 +545,22 @@ function applyLiveRoomState(room) {
   multiplayerRoom.value = room;
   liveRoomCode.value = room.code;
 
+  const pendingPreview = room.game?.undo?.pending?.preview;
+  if (pendingPreview) {
+    liveUndoPreview.value = pendingPreview;
+    liveUndoPreviewCode.value = room.code;
+    undoActionCount.value = room.game.undo.pending.actionCount;
+  } else if (liveUndoPreview.value &&
+    (liveUndoPreviewCode.value !== room.code || liveUndoPreview.value.revision !== room.revision)) {
+    liveUndoPreview.value = null;
+    liveUndoPreviewCode.value = "";
+    undoActionCount.value = 0;
+  }
+
   if (room.status === "closed") {
+    liveUndoPreview.value = null;
+    liveUndoPreviewCode.value = "";
+    undoActionCount.value = 0;
     sessionStorage.removeItem(liveSessionKey);
     multiplayerRoom.value = null;
     liveRoomCode.value = "";
@@ -550,8 +582,20 @@ function applyLiveRoomState(room) {
   backupSoloGame();
   const self = room.players.find((player) => player.isSelf);
   if (!self) return;
-  const other = room.players.find((player) => !player.isSelf);
-  cardsInZones.value = room.game.cards.map((card) => ({
+  const preview = pendingPreview || (liveUndoPreviewCode.value === room.code &&
+    liveUndoPreview.value?.revision === room.revision ? liveUndoPreview.value : null);
+  const displayPlayers = preview
+    ? room.players.map((player) => ({
+      ...player,
+      ...preview.players.find((historicalPlayer) => historicalPlayer.id === player.id),
+      connected: player.connected,
+      isSelf: player.isSelf
+    }))
+    : room.players;
+  const displayGame = preview?.game || room.game;
+  const displaySelf = displayPlayers.find((player) => player.isSelf);
+  const other = displayPlayers.find((player) => !player.isSelf);
+  cardsInZones.value = displayGame.cards.map((card) => ({
     ...card,
     owner: card.isMine ? "local" : "opponent"
   }));
@@ -570,13 +614,13 @@ function applyLiveRoomState(room) {
       groupOrder: null
     });
   }
-  library.value = Array.from({ length: self.libraryCount }, (_, index) => ({ gameId: `hidden-library-${index}` }));
+  library.value = Array.from({ length: displaySelf.libraryCount }, (_, index) => ({ gameId: `hidden-library-${index}` }));
   opponentLibrary.value = Array.from({ length: other?.libraryCount || 0 }, (_, index) => ({ gameId: `hidden-opponent-library-${index}` }));
-  localDeck.value = { id: liveDeckId.value, name: self.deckName };
+  localDeck.value = { id: liveDeckId.value, name: displaySelf.deckName };
   opponentDeck.value = other ? { name: other.deckName } : null;
-  life.value = self.life;
+  life.value = displaySelf.life;
   opponentLife.value = other?.life ?? null;
-  format.value = room.game.format;
+  format.value = displayGame.format;
   groupSelection.value = null;
   focusedCard.value = null;
   pinnedCardId.value = null;
@@ -742,6 +786,9 @@ async function leaveLiveRoom() {
     return;
   }
   sessionStorage.removeItem(liveSessionKey);
+  liveUndoPreview.value = null;
+  liveUndoPreviewCode.value = "";
+  undoActionCount.value = 0;
   multiplayerRoom.value = null;
   liveRoomCode.value = "";
   multiplayerMode.value = false;
@@ -758,7 +805,7 @@ function exitPlaytest() {
 }
 
 async function submitLiveAction(action) {
-  if (!isLiveGame.value || !liveRoomCode.value || isUndoPending.value) return false;
+  if (!isLiveGame.value || !liveRoomCode.value || isUndoPending.value || isLiveUndoPreviewing.value) return false;
   try {
     await emitLive("game:action", { code: liveRoomCode.value, action });
     return true;
@@ -771,10 +818,47 @@ async function submitLiveAction(action) {
 async function requestLiveUndo() {
   const count = Number(undoActionCount.value);
   if (!canRequestUndo.value || !Number.isInteger(count) ||
-    count < 1 || count > liveUndo.value.available || isUndoBusy.value) return;
+    count < 1 || count > liveUndo.value.available || isUndoBusy.value ||
+    liveUndoPreview.value?.revision !== multiplayerRoom.value?.revision) return;
   isUndoBusy.value = true;
   try {
-    await emitLive("game:undo-request", { code: liveRoomCode.value, actionCount: count });
+    await emitLive("game:undo-request", {
+      code: liveRoomCode.value,
+      actionCount: count,
+      expectedRevision: liveUndoPreview.value.revision
+    });
+  } catch (caught) {
+    opponentError.value = caught.message;
+  } finally {
+    isUndoBusy.value = false;
+  }
+}
+
+async function stageLiveUndo(step) {
+  if (!canRequestUndo.value || isUndoBusy.value) return;
+  const nextCount = undoActionCount.value + step;
+  if (nextCount < 0 || nextCount > liveUndo.value.available) return;
+  if (!nextCount) {
+    undoActionCount.value = 0;
+    liveUndoPreview.value = null;
+    liveUndoPreviewCode.value = "";
+    applyLiveRoomState(multiplayerRoom.value);
+    return;
+  }
+
+  isUndoBusy.value = true;
+  try {
+    const response = await emitLive("game:undo-preview", {
+      code: liveRoomCode.value,
+      actionCount: nextCount
+    });
+    if (response.preview.revision !== multiplayerRoom.value?.revision) {
+      throw new Error("The game changed. Try previewing the rewind again.");
+    }
+    undoActionCount.value = nextCount;
+    liveUndoPreview.value = response.preview;
+    liveUndoPreviewCode.value = liveRoomCode.value;
+    applyLiveRoomState(multiplayerRoom.value);
   } catch (caught) {
     opponentError.value = caught.message;
   } finally {
@@ -1410,24 +1494,26 @@ function changeFormat(nextFormat) {
         <strong>{{ localDeck?.name || "No local deck loaded" }}</strong>
       </div>
     </div>
-    <div v-if="isLiveGame && liveGameFlow" class="turn-flow" role="group" aria-label="Game turn flow">
+    <div v-if="isLiveGame && liveDisplayFlow" class="turn-flow" role="group" aria-label="Game turn flow">
       <div class="turn-flow-status" aria-live="polite">
-        <span>{{ liveGameFlow.started ? `TURN ${liveGameFlow.turnNumber} · ${liveFlowPlayer?.username || "Player"}` : "MULLIGAN" }}</span>
+        <span>{{ liveDisplayFlow.started ? `TURN ${liveDisplayFlow.turnNumber} · ${liveDisplayFlowPlayer?.username || "Player"}` : "MULLIGAN" }}</span>
         <div class="turn-flow-status-message">
           <strong>
-            {{ !liveGameFlow.started
-              ? hasKeptOpeningHand ? "Waiting for your opponent to keep their hand" : "Draw and keep your opening hand"
-              : liveGameFlow.hasPriority
-                ? `${liveGameFlow.phase} · ${liveGameFlow.step} · ${livePriorityPlayer?.isSelf
-                  ? `Your priority${liveGameFlow.priorityDeadlineAt
+            {{ !liveDisplayFlow.started
+              ? liveDisplayOwnPlayer?.openingHandKept
+                ? "Waiting for your opponent to keep their hand"
+                : "Draw and keep your opening hand"
+              : liveDisplayFlow.hasPriority
+                ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayPriorityPlayer?.isSelf
+                  ? `Your priority${liveDisplayFlow.priorityDeadlineAt
                     ? ` · Auto-pass in ${prioritySecondsRemaining}s`
                     : ""}`
-                  : `${livePriorityPlayer?.username || "Opponent"} has priority${liveGameFlow.priorityDeadlineAt
+                  : `${liveDisplayPriorityPlayer?.username || "Opponent"} has priority${liveDisplayFlow.priorityDeadlineAt
                     ? ` · Auto-pass in ${prioritySecondsRemaining}s`
                     : " · Priority held"}`}`
-                : `${liveGameFlow.phase} · ${liveGameFlow.step} · ${canControlLiveFlow
+                : `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayFlowPlayer?.isSelf
                   ? "Your turn"
-                  : `Waiting for ${liveFlowPlayer?.username || "opponent"} to advance`}` }}
+                  : `Waiting for ${liveDisplayFlowPlayer?.username || "opponent"} to advance`}` }}
           </strong>
           <span
             v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
@@ -1476,33 +1562,6 @@ function changeFormat(nextFormat) {
       <button type="button" :disabled="!localUndoAvailable" @click="undoLocalActions()">Undo</button>
       <button type="button" :disabled="!localRedoAvailable" @click="redoLocalAction">Redo</button>
       <span>{{ localHistory.index }} actions · {{ localHistory.entries.length - 1 - localHistory.index }} redo</span>
-    </div>
-    <div v-else class="history-toolbar" role="group" aria-label="Game rewind">
-      <template v-if="isUndoPending">
-        <span>
-          {{ canRespondToUndo
-            ? `${liveUndo.pending.requesterName} requests rewinding ${liveUndo.pending.actionCount} actions.`
-            : `Waiting for the opponent to confirm rewinding ${liveUndo.pending.actionCount} actions.` }}
-        </span>
-        <template v-if="canRespondToUndo">
-          <button type="button" :disabled="isUndoBusy" @click="respondToLiveUndo(true)">Accept rewind</button>
-          <button type="button" :disabled="isUndoBusy" @click="respondToLiveUndo(false)">Reject</button>
-        </template>
-      </template>
-      <template v-else-if="canRequestUndo">
-        <label for="undo-action-count">Rewind</label>
-        <input
-          id="undo-action-count"
-          v-model.number="undoActionCount"
-          type="number"
-          min="1"
-          :max="liveUndo.available"
-          aria-label="Number of actions to rewind"
-        />
-        <span>actions</span>
-        <button type="button" :disabled="isUndoBusy" @click="requestLiveUndo">Request</button>
-      </template>
-      <span v-else>{{ liveUndo?.available ? "Only the active player can request a rewind." : "No actions available to rewind." }}</span>
     </div>
     <p v-if="selectedGroupCard" class="sr-only" role="status">
       {{ selectedGroupCard.name }} selected. Choose another card's group action, or cancel from this card's action menu.
@@ -1557,8 +1616,40 @@ function changeFormat(nextFormat) {
           <div v-else class="opponent-controls">
             <span v-if="multiplayerRoom">Room {{ multiplayerRoom.code }}</span>
             <span v-else>{{ isLiveConnected ? "Connect to a room" : "Connecting…" }}</span>
-            <button v-if="multiplayerRoom" type="button" @click="copyLiveRoomCode">Copy code</button>
-            <button v-if="multiplayerRoom" type="button" @click="leaveLiveRoom">Leave</button>
+            <div v-if="multiplayerRoom && isLiveGame" class="live-rewind-controls" role="group" aria-label="Game rewind">
+              <template v-if="isUndoPending">
+                <span>
+                  {{ canRespondToUndo
+                    ? `${liveUndo.pending.requesterName} requests rewinding ${liveUndo.pending.actionCount} actions. Preview shown.`
+                    : `Waiting for the opponent to confirm rewinding ${liveUndo.pending.actionCount} actions. Preview shown.` }}
+                </span>
+                <template v-if="canRespondToUndo">
+                  <button type="button" :disabled="isUndoBusy" @click="respondToLiveUndo(true)">Accept</button>
+                  <button type="button" :disabled="isUndoBusy" @click="respondToLiveUndo(false)">Reject</button>
+                </template>
+              </template>
+              <template v-else-if="canRequestUndo">
+                <button
+                  type="button"
+                  :disabled="isUndoBusy || undoActionCount >= liveUndo.available"
+                  :aria-label="`Preview one more action rewound (${undoActionCount + 1} total)`"
+                  @click="stageLiveUndo(1)"
+                >Rewind</button>
+                <button
+                  type="button"
+                  :disabled="isUndoBusy || !undoActionCount"
+                  :aria-label="`Preview one fewer action rewound (${Math.max(0, undoActionCount - 1)} total)`"
+                  @click="stageLiveUndo(-1)"
+                >Forward</button>
+                <span>{{ undoActionCount }} selected{{ undoActionCount ? " · previewing" : "" }}</span>
+                <button
+                  type="button"
+                  :disabled="isUndoBusy || !undoActionCount"
+                  @click="requestLiveUndo"
+                >Request</button>
+              </template>
+              <span v-else>{{ liveUndo?.available ? "Active player can rewind." : "No rewind available." }}</span>
+            </div>
           </div>
           <div class="format-toggle" role="group" aria-label="Playtest format">
             <span class="format-label">FORMAT</span>
