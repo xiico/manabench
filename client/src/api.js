@@ -53,6 +53,13 @@ export function searchCards(query) {
   return request(`/api/cards/search?q=${encodeURIComponent(query)}`);
 }
 
+export function importCards(names) {
+  return request("/api/cards/collection", {
+    method: "POST",
+    body: JSON.stringify({ names })
+  });
+}
+
 export function getDecks() {
   return request("/api/decks");
 }

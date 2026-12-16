@@ -7,6 +7,7 @@ import {
   getDeck,
   getDecks,
   getPlayerDeck,
+  importCards,
   login,
   register,
   saveDeck,
@@ -38,6 +39,10 @@ const authMode = ref("login");
 const authUsername = ref("");
 const authPassword = ref("");
 const authDialog = ref(null);
+const importDialog = ref(null);
+const importText = ref("");
+const importError = ref("");
+const isImporting = ref(false);
 const playtestDeck = ref(null);
 const previewCard = ref(null);
 const previewDialog = ref(null);
@@ -167,7 +172,11 @@ function addCard(card) {
     existing.metadataSource = "scryfall";
     return;
   }
-  cards.value.push({
+  cards.value.push(createDeckCard(card, 1));
+}
+
+function createDeckCard(card, quantity) {
+  return {
     scryfallId: card.id,
     name: card.name,
     imageUrl: card.imageUrl || "",
@@ -180,9 +189,9 @@ function addCard(card) {
     oracleText: card.oracleText || "",
     faces: card.faces || [],
     faceIndex: 0,
-    quantity: 1,
+    quantity,
     isCommander: false
-  });
+  };
 }
 
 function toggleCommander(card) {
@@ -228,6 +237,92 @@ function newDeck() {
   cards.value = [];
   notice.value = "New deck started.";
   error.value = "";
+}
+
+function openImport() {
+  importText.value = "";
+  importError.value = "";
+  nextTick(() => {
+    if (!importDialog.value?.open) importDialog.value?.showModal();
+  });
+}
+
+function closeImport() {
+  importDialog.value?.close();
+}
+
+function parseImportText(text) {
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (!lines.length) throw new Error("Paste at least one card name and count.");
+  if (lines.length > 250) throw new Error("Import up to 250 card names at a time.");
+
+  const entries = new Map();
+  for (const [index, line] of lines.entries()) {
+    const separator = line.lastIndexOf(",");
+    if (separator < 1) throw new Error(`Line ${index + 1}: use card-name, count.`);
+
+    const name = line.slice(0, separator).trim();
+    const countText = line.slice(separator + 1).trim();
+    if (!name || name.length > 120 || !/^\d+$/.test(countText)) {
+      throw new Error(`Line ${index + 1}: enter a card name and a whole-number count.`);
+    }
+    const count = Number(countText);
+    if (count < 1 || count > 99) {
+      throw new Error(`Line ${index + 1}: count must be between 1 and 99.`);
+    }
+
+    const key = name.toLocaleLowerCase();
+    const entry = entries.get(key);
+    if (entry && entry.quantity + count > 99) {
+      throw new Error(`Line ${index + 1}: total copies of ${name} cannot exceed 99.`);
+    }
+    entries.set(key, { name: entry?.name || name, quantity: (entry?.quantity || 0) + count });
+  }
+  return [...entries.values()];
+}
+
+async function importDeck() {
+  importError.value = "";
+  let entries;
+  try {
+    entries = parseImportText(importText.value);
+  } catch (caught) {
+    importError.value = caught.message;
+    return;
+  }
+
+  isImporting.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    const response = await importCards(entries.map(entry => entry.name));
+    const cardsByName = new Map(response.data.map(card => [card.name.toLocaleLowerCase(), card]));
+    const importedCards = entries
+      .filter(entry => cardsByName.has(entry.name.toLocaleLowerCase()))
+      .map(entry => createDeckCard(cardsByName.get(entry.name.toLocaleLowerCase()), entry.quantity));
+    if (!importedCards.length) {
+      importError.value = "Scryfall could not find any of these card names. Check the names and try again.";
+      return;
+    }
+
+    const missingNames = entries
+      .filter(entry => !cardsByName.has(entry.name.toLocaleLowerCase()))
+      .map(entry => entry.name);
+    activeDeckId.value = "";
+    deckName.value = "Imported deck";
+    deckStatus.value = "draft";
+    cards.value = importedCards;
+    const importedCount = importedCards.reduce((sum, card) => sum + card.quantity, 0);
+    const missingSummary = missingNames.length
+      ? ` Not found: ${missingNames.slice(0, 5).join(", ")}${missingNames.length > 5 ? `, and ${missingNames.length - 5} more` : ""}.`
+      : "";
+    notice.value = `Imported ${importedCount} cards into a new deck.${missingSummary}`;
+    closeImport();
+  } catch (caught) {
+    importError.value = caught.message;
+  } finally {
+    isImporting.value = false;
+  }
 }
 
 async function selectDeck(event) {
@@ -440,6 +535,7 @@ async function copyDeckToCollection(deckId) {
               <h2 id="deck-title">Your deck</h2>
               <p>Make a list and save your build</p>
             </div>
+            <button class="text-button import-trigger" type="button" @click="openImport">Import</button>
             <button class="text-button new-deck-button" type="button" @click="newDeck">+ New deck</button>
           </div>
 
@@ -628,6 +724,29 @@ async function copyDeckToCollection(deckId) {
 
       <div v-if="error" class="feedback feedback-error" role="alert">{{ error }}</div>
       <div v-else-if="notice" class="feedback feedback-notice" role="status">{{ notice }}</div>
+
+      <dialog ref="importDialog" class="import-dialog" @click.self="closeImport">
+        <button class="auth-close" type="button" aria-label="Close import" @click="closeImport">×</button>
+        <p class="eyebrow">BUILD FROM A LIST</p>
+        <h2>Import cards</h2>
+        <p class="import-description">Enter one card per line as <code>card-name, count</code>. Matching cards will replace the current list in a new draft deck.</p>
+        <form class="import-form" @submit.prevent="importDeck">
+          <label for="import-list">Card list</label>
+          <textarea
+            id="import-list"
+            v-model="importText"
+            rows="10"
+            maxlength="30000"
+            placeholder="Lightning Bolt, 4&#10;Mountain, 20"
+            :disabled="isImporting"
+            required
+          ></textarea>
+          <p v-if="importError" class="import-error" role="alert">{{ importError }}</p>
+          <button class="save-button import-submit" type="submit" :disabled="isImporting || !importText.trim()">
+            {{ isImporting ? "Searching Scryfall…" : "Import to new deck" }}
+          </button>
+        </form>
+      </dialog>
 
       <dialog ref="authDialog" class="auth-dialog" @click.self="closeAuth">
         <button class="auth-close" type="button" aria-label="Close sign-in" @click="closeAuth">×</button>

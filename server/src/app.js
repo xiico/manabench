@@ -10,6 +10,8 @@ const { requireAuth } = require("./middleware/requireAuth");
 const app = express();
 const clientDist = path.resolve(__dirname, "../../client/dist");
 
+if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
+
 app.use(express.json({ limit: "100kb" }));
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 app.use("/api/auth", authRouter);

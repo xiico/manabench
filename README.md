@@ -26,6 +26,10 @@ ManaBench is a Vue and Express starter for building Magic: The Gathering decks w
 
 If startup reports an invalid MongoDB URI, check that `MONGODB_URI` is either unset (to use the local default) or starts with `mongodb://` or `mongodb+srv://`. Do not share a connection string containing credentials.
 
+## Import a decklist
+
+In the deck builder, select **Import** and paste one card per line in `card name, count` format, for example `Lightning Bolt, 4`. Matching Scryfall cards are added to a new draft deck; unmatched names are reported. Imports are limited to five requests per minute per IP address. Sign in and select **Save deck** to store the imported deck.
+
 ## Deploy to Heroku
 
 1. Create a Heroku app and provision or connect a MongoDB database. Set `MONGODB_URI` in the app's Config Vars.
