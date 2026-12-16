@@ -120,6 +120,28 @@ test("game actions update shared state and cannot modify another player's cards"
   assert.equal(room.revision, revision);
 });
 
+test("battlefield positions are validated, synchronized, and retained in combat", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const card = room.game.cards.find((item) => item.ownerId === "alpha" && item.zone === "hand");
+  const position = { x: 37.5, y: 62.25 };
+
+  applyAction(room, "alpha", { type: "move", gameId: card.gameId, zone: "battlefield", position });
+
+  assert.deepEqual(card.position, position);
+  assert.deepEqual(
+    publicState(room, "bravo").game.cards.find((item) => item.gameId === card.gameId).position,
+    position
+  );
+  applyAction(room, "alpha", { type: "move", gameId: card.gameId, zone: "combat" });
+  assert.deepEqual(card.position, position);
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "move", gameId: card.gameId, zone: "battlefield", position: { x: 101, y: 10 } }),
+    /Invalid battlefield position/
+  );
+});
+
 test("zone changes reset card attributes while moving between play areas preserves them", () => {
   const room = createRoom();
   startReadyGame(room);

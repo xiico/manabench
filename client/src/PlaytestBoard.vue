@@ -85,6 +85,10 @@ function isPlayArea(zone) {
   return ["battlefield", "combat"].includes(zone?.replace(/^opponent-/, ""));
 }
 
+function isCombatZone(zone) {
+  return ["combat", "opponent-combat"].includes(zone);
+}
+
 function resetCardForZoneChange(card) {
   card.tapped = false;
   card.counters = [];
@@ -94,7 +98,10 @@ function resetCardForZoneChange(card) {
 
 function moveLocalCardToZone(card, zone, previousZone = card.zone || "library") {
   const samePlayArea = isPlayArea(previousZone) && isPlayArea(zone);
-  if (previousZone !== zone && !samePlayArea) resetCardForZoneChange(card);
+  if (previousZone !== zone && !samePlayArea) {
+    resetCardForZoneChange(card);
+    card.position = null;
+  }
   if (zone === "library") delete card.zone;
   else card.zone = zone;
 }
@@ -156,6 +163,7 @@ const mulliganCount = ref(0);
 const openingHandKept = ref(false);
 const openingHandActionBusy = ref(false);
 const draggedCardId = ref(null);
+const draggedCardElement = ref(null);
 const groupSelection = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
@@ -194,6 +202,7 @@ function captureLocalGameState() {
         faceIndex: inPlayArea ? card.faceIndex : 0,
         groupId: card.groupId,
         groupOrder: card.groupOrder,
+        position: card.position || null,
         isToken: Boolean(card.isToken)
       };
     }),
@@ -256,6 +265,7 @@ function restoreLocalGameState(state) {
   openingHandKept.value = state.openingHandKept;
   groupSelection.value = null;
   draggedCardId.value = null;
+  draggedCardElement.value = null;
   focusedCard.value = null;
   pinnedCardId.value = null;
 }
@@ -1274,10 +1284,10 @@ function millOpponentCard() {
   drawCard("opponent-graveyard", opponentLibrary);
 }
 
-function moveCard(card, zone) {
+function moveCard(card, zone, position = null) {
   if (isLiveGame.value) {
     if (!canUseLiveGameActions.value || card.owner !== "local") return;
-    submitLiveAction({ type: "move", gameId: card.gameId, zone });
+    submitLiveAction({ type: "move", gameId: card.gameId, zone, ...(position ? { position } : {}) });
     return;
   }
   if (!cardsInZones.value.includes(card)) return;
@@ -1295,6 +1305,9 @@ function moveCard(card, zone) {
       library.value.push(movedCard);
     } else {
       moveLocalCardToZone(movedCard, zone, movedCard.zone);
+      if (position && ["battlefield", "opponent-battlefield"].includes(zone)) {
+        movedCard.position = position;
+      }
       cardsInZones.value.push(movedCard);
     }
   }
@@ -1315,14 +1328,81 @@ function removeCardFromCollections(card) {
   }
 }
 
-function dropOnZone(zone) {
+function startCardDrag(card, event) {
+  const canDrag = canUseLiveGameActions.value && (!multiplayerMode.value || card.owner === "local");
+  draggedCardId.value = canDrag ? card.gameId : null;
+  draggedCardElement.value = canDrag ? event.currentTarget : null;
+}
+
+function clearDraggedCard() {
+  draggedCardId.value = null;
+  draggedCardElement.value = null;
+}
+
+function dropOnZone(zone, event) {
   if (!canUseLiveGameActions.value) {
-    draggedCardId.value = null;
+    clearDraggedCard();
     return;
   }
   const card = cardsInZones.value.find((item) => item.gameId === draggedCardId.value);
-  if (card) moveCard(card, zone);
-  draggedCardId.value = null;
+  if (card) moveCard(card, zone, event && ["battlefield", "opponent-battlefield"].includes(zone)
+    ? getBattlefieldDropPosition(event)
+    : null);
+  clearDraggedCard();
+}
+
+function allowZoneDrop(zone, event) {
+  if (!isCombatZone(zone)) event.preventDefault();
+}
+
+function handleZoneDrop(zone, event) {
+  if (isCombatZone(zone)) return;
+  event.preventDefault();
+  dropOnZone(zone, event);
+}
+
+function getBattlefieldDropPosition(event) {
+  const surface = event.currentTarget.querySelector(".zone-cards, .opponent-zone-cards") || event.currentTarget;
+  const bounds = surface.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return null;
+  const draggedGroup = draggedCardElement.value?.closest(".card-group") || draggedCardElement.value;
+  const draggedBounds = draggedGroup?.getBoundingClientRect();
+  const targetGroup = surface.querySelector(".card-group");
+  const targetBounds = targetGroup?.getBoundingClientRect();
+  const cardWidth = Math.max(draggedBounds?.width || 0, targetBounds?.width || 0);
+  const cardHeight = Math.max(draggedBounds?.height || 0, targetBounds?.height || 0);
+  const clampCenter = (value, extent, cardExtent) => {
+    const margin = Math.min(50, (cardExtent / (2 * extent)) * 100);
+    if (margin >= 50) return 50;
+    return Math.min(100 - margin, Math.max(margin, value));
+  };
+  return {
+    x: Math.round(clampCenter(((event.clientX - bounds.left) / bounds.width) * 100, bounds.width, cardWidth) * 100) / 100,
+    y: Math.round(clampCenter(((event.clientY - bounds.top) / bounds.height) * 100, bounds.height, cardHeight) * 100) / 100
+  };
+}
+
+function battlefieldEntryStyle(entry, index) {
+  const position = entry.mainCard.position || {
+    x: 8 + (index % 6) * 16,
+    y: 20 + Math.floor(index / 6) * 28
+  };
+  return {
+    position: "absolute",
+    left: `${position.x}%`,
+    top: `${position.y}%`,
+    transform: "translate(-50%, -50%)"
+  };
+}
+
+function dropOnCombat(event) {
+  const card = cardsInZones.value.find((item) => item.gameId === draggedCardId.value);
+  if (!card) {
+    clearDraggedCard();
+    return;
+  }
+  const isOpponentSide = card.zone?.startsWith("opponent-");
+  dropOnZone(isOpponentSide ? "opponent-combat" : "combat", event);
 }
 
 function removeCardFromGroup(card) {
@@ -1388,11 +1468,11 @@ function selectCardForGrouping(card, event) {
 
 function dropOnCard(card) {
   if (!canUseLiveGameActions.value) {
-    draggedCardId.value = null;
+    clearDraggedCard();
     return;
   }
   groupCards(draggedCardId.value, card.gameId);
-  draggedCardId.value = null;
+  clearDraggedCard();
 }
 
 function ungroupCard(card, event) {
@@ -1707,25 +1787,28 @@ function changeFormat(nextFormat) {
             v-for="zone in opponentZones"
             :key="zone.key"
             class="opponent-zone"
-            :class="`zone-${zone.key}`"
+            :class="[`zone-${zone.key}`, { 'is-positioned-battlefield': zone.key === 'opponent-battlefield' }]"
             :aria-label="zone.label"
-            @dragover.prevent
-            @drop.prevent="dropOnZone(zone.key)"
+            @dragover="allowZoneDrop(zone.key, $event)"
+            @drop="handleZoneDrop(zone.key, $event)"
           >
-            <div class="zone-label">
+            <div v-if="zone.key !== 'opponent-combat'" class="zone-label">
               <h3>{{ zone.label.replace("Opponent ", "") }}</h3>
               <span>{{ zone.cards.length }}</span>
             </div>
 
-            <div v-if="zone.cards.length" class="opponent-zone-cards">
+            <div v-if="zone.cards.length || zone.key === 'opponent-battlefield'" class="opponent-zone-cards">
+              <p v-if="zone.key === 'opponent-battlefield' && !zone.cards.length" class="opponent-zone-empty">Drop cards here.</p>
               <div
-                v-for="entry in zone.entries"
+                v-for="(entry, index) in zone.entries"
                 :key="entry.key"
                 class="card-group"
                 :class="{ 'is-card-group': entry.groupId }"
                 :role="entry.groupId ? 'group' : null"
                 :aria-label="entry.groupId ? `${entry.cards.length} grouped cards` : undefined"
-                :style="entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : undefined"
+                :style="zone.key === 'opponent-battlefield'
+                  ? { ...battlefieldEntryStyle(entry, index), ...(entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : {}) }
+                  : entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : undefined"
               >
                 <article
                   v-for="(card, index) in entry.displayCards"
@@ -1742,8 +1825,8 @@ function changeFormat(nextFormat) {
                     zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                   } : undefined"
                   :draggable="canUseLiveGameActions && (!multiplayerMode || card.owner === 'local')"
-                  @dragstart="draggedCardId = multiplayerMode && card.owner !== 'local' ? null : card.gameId"
-                  @dragend="draggedCardId = null"
+                  @dragstart="startCardDrag(card, $event)"
+                  @dragend="clearDraggedCard"
                   @dragover.prevent.stop
                   @drop.prevent.stop="dropOnCard(card)"
                   @mouseenter="hoverCard(card)"
@@ -1823,7 +1906,7 @@ function changeFormat(nextFormat) {
                 </article>
               </div>
             </div>
-            <p v-else class="opponent-zone-empty">No cards in this zone.</p>
+            <p v-else-if="zone.key !== 'opponent-combat'" class="opponent-zone-empty">No cards in this zone.</p>
           </section>
         </div>
       </section>
@@ -1864,12 +1947,12 @@ function changeFormat(nextFormat) {
           v-for="zone in localZones"
           :key="zone.key"
           class="game-zone"
-          :class="`zone-${zone.key}`"
+          :class="[`zone-${zone.key}`, { 'is-positioned-battlefield': zone.key === 'battlefield' }]"
           :aria-label="zone.label"
-          @dragover.prevent
-          @drop.prevent="dropOnZone(zone.key)"
+          @dragover="allowZoneDrop(zone.key, $event)"
+          @drop="handleZoneDrop(zone.key, $event)"
         >
-          <div class="zone-label">
+          <div v-if="zone.key !== 'combat'" class="zone-label">
             <h3>{{ zone.label }}</h3>
             <div class="zone-label-actions">
               <button
@@ -1909,15 +1992,18 @@ function changeFormat(nextFormat) {
             </div>
           </div>
 
-          <div v-else-if="zone.cards.length" class="zone-cards">
+          <div v-else-if="zone.cards.length || zone.key === 'battlefield'" class="zone-cards">
+            <p v-if="zone.key === 'battlefield' && !zone.cards.length" class="zone-empty">Drop cards here.</p>
             <div
-              v-for="entry in zone.entries"
+              v-for="(entry, index) in zone.entries"
               :key="entry.key"
               class="card-group"
               :class="{ 'is-card-group': entry.groupId }"
               :role="entry.groupId ? 'group' : null"
               :aria-label="entry.groupId ? `${entry.cards.length} grouped cards` : undefined"
-              :style="entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : undefined"
+              :style="zone.key === 'battlefield'
+                ? { ...battlefieldEntryStyle(entry, index), ...(entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : {}) }
+                : entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : undefined"
             >
               <article
                 v-for="(card, index) in entry.displayCards"
@@ -1934,8 +2020,8 @@ function changeFormat(nextFormat) {
                   zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
                 } : undefined"
                 :draggable="canUseLiveGameActions && (!multiplayerMode || card.owner === 'local')"
-                @dragstart="draggedCardId = multiplayerMode && card.owner !== 'local' ? null : card.gameId"
-                @dragend="draggedCardId = null"
+                @dragstart="startCardDrag(card, $event)"
+                @dragend="clearDraggedCard"
                 @dragover.prevent.stop
                 @drop.prevent.stop="dropOnCard(card)"
                 @mouseenter="hoverCard(card)"
@@ -2022,7 +2108,7 @@ function changeFormat(nextFormat) {
               </article>
             </div>
           </div>
-          <p v-else class="zone-empty">{{ zone.key === "hand" ? "Your hand appears here." : "Drop cards here." }}</p>
+          <p v-else-if="zone.key !== 'combat'" class="zone-empty">{{ zone.key === "hand" ? "Your hand appears here." : "Drop cards here." }}</p>
         </section>
 
         <section
@@ -2053,6 +2139,10 @@ function changeFormat(nextFormat) {
           <p v-else class="preview-empty">Hover a card to view it here.</p>
         </section>
       </section>
+
+      <div class="combat-drop-target" role="region" aria-label="Combat drop zone" @dragover.prevent @drop.prevent="dropOnCombat($event)">
+        <span>Combat</span>
+      </div>
     </main>
 
     <dialog

@@ -91,6 +91,7 @@ function makeCard(card, ownerId, zone) {
     counterDraft: "+1/+1",
     groupId: null,
     groupOrder: null,
+    position: null,
     faceIndex: card.faceIndex || 0
   };
 }
@@ -243,7 +244,8 @@ function publicGameSnapshot(room, game, viewerId) {
         counters: card.counters,
         counterDraft: card.counterDraft,
         groupId: card.groupId,
-        groupOrder: card.groupOrder
+        groupOrder: card.groupOrder,
+        position: card.position || null
       };
     });
 
@@ -378,6 +380,7 @@ function moveGameCardToZone(card, zone) {
   const inPlayZone = (value) => ["battlefield", "combat"].includes(value);
   if (card.zone !== zone && !(inPlayZone(card.zone) && inPlayZone(zone))) {
     resetCardForZoneChange(card);
+    card.position = null;
   }
   card.zone = zone;
 }
@@ -639,6 +642,7 @@ function applyAction(room, userId, action) {
           counterDraft: "+1/+1",
           groupId: null,
           groupOrder: null,
+          position: null,
           faceIndex: 0,
           isToken: true
         });
@@ -648,6 +652,12 @@ function applyAction(room, userId, action) {
     case "move": {
       const card = findCard(game, action.gameId);
       const opponentBattlefield = action.zone === "opponent-battlefield";
+      const hasPosition = action.position !== undefined;
+      if (hasPosition && (action.zone !== "battlefield" && !opponentBattlefield ||
+        !action.position || !Number.isFinite(action.position.x) || !Number.isFinite(action.position.y) ||
+        action.position.x < 0 || action.position.x > 100 || action.position.y < 0 || action.position.y > 100)) {
+        throw new Error("Invalid battlefield position.");
+      }
       if (!card || card.ownerId !== userId ||
         (!playableZones.has(action.zone) && !opponentBattlefield)) {
         throw new Error("This card cannot be moved there.");
@@ -678,6 +688,7 @@ function applyAction(room, userId, action) {
           continue;
         }
         moveGameCardToZone(member, destination);
+        if (hasPosition && destination === "battlefield") member.position = action.position;
         member.controllerId = ["battlefield", "combat"].includes(destination)
           ? opponentId || userId
           : member.ownerId;
