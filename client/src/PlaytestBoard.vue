@@ -31,6 +31,8 @@ const liveDeckId = ref("");
 const isLiveConnected = ref(false);
 const isLiveBusy = ref(false);
 const isLiveFlowBusy = ref(false);
+const isUndoBusy = ref(false);
+const undoActionCount = ref(1);
 const prioritySecondsRemaining = ref(0);
 const priorityTimeRemainingMs = ref(0);
 let liveConnectionPromise = null;
@@ -55,10 +57,13 @@ const zoneDefinitions = [
 
 let nextCardId = 0;
 let nextCardGroupId = 0;
+const localCardDefinitions = new Map();
 function createGameCard(card, owner) {
+  const gameId = `${card.scryfallId}-${nextCardId++}`;
+  localCardDefinitions.set(gameId, card);
   return {
     ...card,
-    gameId: `${card.scryfallId}-${nextCardId++}`,
+    gameId,
     owner,
     groupId: null,
     groupOrder: null,
@@ -68,6 +73,24 @@ function createGameCard(card, owner) {
     counters: [],
     counterDraft: "+1/+1"
   };
+}
+
+function isPlayArea(zone) {
+  return ["battlefield", "combat"].includes(zone?.replace(/^opponent-/, ""));
+}
+
+function resetCardForZoneChange(card) {
+  card.tapped = false;
+  card.counters = [];
+  card.faceDown = false;
+  card.faceIndex = 0;
+}
+
+function moveLocalCardToZone(card, zone, previousZone = card.zone || "library") {
+  const samePlayArea = isPlayArea(previousZone) && isPlayArea(zone);
+  if (previousZone !== zone && !samePlayArea) resetCardForZoneChange(card);
+  if (zone === "library") delete card.zone;
+  else card.zone = zone;
 }
 
 function createDeckState(cards, owner = "local") {
@@ -143,6 +166,134 @@ const isLoadingOpponentDecks = ref(false);
 const isLoadingOpponentDeck = ref(false);
 const opponentError = ref("");
 
+const maxLocalHistoryEntries = 101;
+const localHistory = ref({ entries: [], index: 0 });
+let lastLocalHistorySnapshot = "";
+
+function captureLocalGameState() {
+  const allCards = [...library.value, ...opponentLibrary.value, ...cardsInZones.value];
+  return JSON.parse(JSON.stringify({
+    library: library.value.map((card) => card.gameId),
+    opponentLibrary: opponentLibrary.value.map((card) => card.gameId),
+    cardsInZones: cardsInZones.value.map((card) => card.gameId),
+    cardStates: allCards.map((card) => {
+      const inPlayArea = isPlayArea(card.zone);
+      return {
+        gameId: card.gameId,
+        owner: card.owner,
+        zone: card.zone || null,
+        tapped: inPlayArea && card.tapped,
+        counters: inPlayArea ? card.counters : [],
+        faceDown: inPlayArea && card.faceDown,
+        faceIndex: inPlayArea ? card.faceIndex : 0,
+        groupId: card.groupId,
+        groupOrder: card.groupOrder,
+        isToken: Boolean(card.isToken)
+      };
+    }),
+    life: life.value,
+    opponentLife: opponentLife.value,
+    format: format.value,
+    openingHandDrawn: openingHandDrawn.value,
+    mulliganCount: mulliganCount.value,
+    openingHandKept: openingHandKept.value
+  }));
+}
+
+function localGameSnapshot() {
+  return JSON.stringify(captureLocalGameState());
+}
+
+function pruneLocalCardDefinitions() {
+  const referencedCardIds = new Set([
+    ...library.value,
+    ...opponentLibrary.value,
+    ...cardsInZones.value
+  ].map((card) => card.gameId));
+  for (const snapshot of localHistory.value.entries) {
+    for (const card of JSON.parse(snapshot).cardStates) referencedCardIds.add(card.gameId);
+  }
+  for (const gameId of localCardDefinitions.keys()) {
+    if (!referencedCardIds.has(gameId)) localCardDefinitions.delete(gameId);
+  }
+}
+
+function resetLocalHistory() {
+  lastLocalHistorySnapshot = localGameSnapshot();
+  localHistory.value = { entries: [lastLocalHistorySnapshot], index: 0 };
+  pruneLocalCardDefinitions();
+}
+
+function restoreLocalGameState(state) {
+  const cardStates = new Map(state.cardStates.map((card) => [card.gameId, card]));
+  const restoreCard = (gameId) => {
+    const definition = localCardDefinitions.get(gameId);
+    const cardState = cardStates.get(gameId);
+    if (!definition || !cardState) throw new Error("The local game history is incomplete.");
+    const card = {
+      ...definition,
+      ...cardState,
+      gameId,
+      counterDraft: cardState.owner === "opponent" ? "" : "+1/+1"
+    };
+    if (cardState.zone === null) delete card.zone;
+    return card;
+  };
+  library.value = state.library.map(restoreCard);
+  opponentLibrary.value = state.opponentLibrary.map(restoreCard);
+  cardsInZones.value = state.cardsInZones.map(restoreCard);
+  life.value = state.life;
+  opponentLife.value = state.opponentLife;
+  format.value = state.format;
+  openingHandDrawn.value = state.openingHandDrawn;
+  mulliganCount.value = state.mulliganCount;
+  openingHandKept.value = state.openingHandKept;
+  groupSelection.value = null;
+  draggedCardId.value = null;
+  focusedCard.value = null;
+  pinnedCardId.value = null;
+}
+
+resetLocalHistory();
+watch(localGameSnapshot, (snapshot) => {
+  if (isLiveGame.value || snapshot === lastLocalHistorySnapshot) return;
+  const entries = localHistory.value.entries.slice(0, localHistory.value.index + 1);
+  entries.push(snapshot);
+  if (entries.length > maxLocalHistoryEntries) entries.shift();
+  localHistory.value = { entries, index: entries.length - 1 };
+  lastLocalHistorySnapshot = snapshot;
+  pruneLocalCardDefinitions();
+}, { flush: "post" });
+
+const localUndoAvailable = computed(() => !isLiveGame.value && localHistory.value.index > 0);
+const localRedoAvailable = computed(() => !isLiveGame.value &&
+  localHistory.value.index < localHistory.value.entries.length - 1);
+const liveUndo = computed(() => multiplayerRoom.value?.game?.undo);
+const isUndoPending = computed(() => Boolean(liveUndo.value?.pending));
+const canRequestUndo = computed(() => Boolean(isLiveGame.value &&
+  liveOwnPlayer.value?.id === liveGameFlow.value?.activePlayerId &&
+  (liveUndo.value?.available || 0) > 0 && !isUndoPending.value));
+const canRespondToUndo = computed(() => Boolean(isUndoPending.value &&
+  liveUndo.value.pending.requestedBy !== liveOwnPlayer.value?.id));
+
+function undoLocalActions(count = 1) {
+  if (!Number.isInteger(count) || count < 1 || count > localHistory.value.index) return;
+  const nextIndex = localHistory.value.index - count;
+  const snapshot = localHistory.value.entries[nextIndex];
+  lastLocalHistorySnapshot = snapshot;
+  localHistory.value = { ...localHistory.value, index: nextIndex };
+  restoreLocalGameState(JSON.parse(snapshot));
+}
+
+function redoLocalAction() {
+  if (!localRedoAvailable.value) return;
+  const nextIndex = localHistory.value.index + 1;
+  const snapshot = localHistory.value.entries[nextIndex];
+  lastLocalHistorySnapshot = snapshot;
+  localHistory.value = { ...localHistory.value, index: nextIndex };
+  restoreLocalGameState(JSON.parse(snapshot));
+}
+
 const zones = computed(() => zoneDefinitions.map((zone) => ({
   ...zone,
   cards: cardsInZones.value.filter((card) => card.zone === zone.key),
@@ -200,6 +351,7 @@ const hasKeptOpeningHand = computed(() => isLiveGame.value
   : openingHandKept.value);
 const canUseLiveGameActions = computed(() => {
   if (!isLiveGame.value) return true;
+  if (isUndoPending.value) return false;
   if (!hasKeptOpeningHand.value) return false;
   if (!liveGameFlow.value?.started) return true;
   const controllerId = liveGameFlow.value.priorityPlayerId || liveGameFlow.value.activePlayerId;
@@ -212,6 +364,7 @@ const openingHandButtonLabel = computed(() => hasDrawnOpeningHand.value
   ? `Draw ${Math.max(1, 6 - openingHandMulliganCount.value)}`
   : "Draw 7");
 const openingHandButtonDisabled = computed(() => hasKeptOpeningHand.value ||
+  isUndoPending.value ||
   (hasDrawnOpeningHand.value
     ? openingHandMulliganCount.value >= 6
     : !library.value.length));
@@ -231,6 +384,11 @@ watch(() => liveGameFlow.value?.priorityDeadlineAt, (deadline) => {
   };
   updateCountdown();
   priorityCountdownInterval = setInterval(updateCountdown, 250);
+});
+
+watch(() => liveUndo.value?.available, (available) => {
+  if (!available) undoActionCount.value = 1;
+  else if (Number(undoActionCount.value) > available) undoActionCount.value = available;
 });
 
 onMounted(() => {
@@ -277,6 +435,7 @@ async function selectLocalDeck(deckId) {
   removePlayerCards("local");
   isLoadingLocalDeck.value = false;
   opponentError.value = "";
+  resetLocalHistory();
   if (!deckId) return;
 
   isLoadingLocalDeck.value = true;
@@ -293,6 +452,7 @@ async function selectLocalDeck(deckId) {
     library.value = deckState.library;
     cardsInZones.value.push(...deckState.commanderCards);
     if (deckState.commanderCards.length) format.value = "commander";
+    resetLocalHistory();
   } catch (caught) {
     if (selectedLocalDeckId.value === deckId) {
       opponentError.value = `Couldn't load your deck: ${caught.message}`;
@@ -339,7 +499,8 @@ function backupSoloGame() {
     format: format.value,
     openingHandDrawn: openingHandDrawn.value,
     mulliganCount: mulliganCount.value,
-    openingHandKept: openingHandKept.value
+    openingHandKept: openingHandKept.value,
+    localHistory: JSON.parse(JSON.stringify(localHistory.value))
   }));
 }
 
@@ -358,6 +519,8 @@ function restoreSoloGame() {
   openingHandDrawn.value = soloGameBackup.openingHandDrawn;
   mulliganCount.value = soloGameBackup.mulliganCount;
   openingHandKept.value = soloGameBackup.openingHandKept;
+  localHistory.value = soloGameBackup.localHistory;
+  lastLocalHistorySnapshot = localGameSnapshot();
   soloGameBackup = null;
 }
 
@@ -595,13 +758,39 @@ function exitPlaytest() {
 }
 
 async function submitLiveAction(action) {
-  if (!isLiveGame.value || !liveRoomCode.value) return false;
+  if (!isLiveGame.value || !liveRoomCode.value || isUndoPending.value) return false;
   try {
     await emitLive("game:action", { code: liveRoomCode.value, action });
     return true;
   } catch (caught) {
     opponentError.value = caught.message;
     return false;
+  }
+}
+
+async function requestLiveUndo() {
+  const count = Number(undoActionCount.value);
+  if (!canRequestUndo.value || !Number.isInteger(count) ||
+    count < 1 || count > liveUndo.value.available || isUndoBusy.value) return;
+  isUndoBusy.value = true;
+  try {
+    await emitLive("game:undo-request", { code: liveRoomCode.value, actionCount: count });
+  } catch (caught) {
+    opponentError.value = caught.message;
+  } finally {
+    isUndoBusy.value = false;
+  }
+}
+
+async function respondToLiveUndo(accept) {
+  if (!canRespondToUndo.value || isUndoBusy.value) return;
+  isUndoBusy.value = true;
+  try {
+    await emitLive("game:undo-response", { code: liveRoomCode.value, accept });
+  } catch (caught) {
+    opponentError.value = caught.message;
+  } finally {
+    isUndoBusy.value = false;
   }
 }
 
@@ -684,7 +873,7 @@ async function submitLiveFlowAction(type) {
 }
 
 async function beginLibraryAction(method) {
-  if (isLibraryActionBusy.value) return;
+  if (isLibraryActionBusy.value || isUndoPending.value) return;
   isLibraryActionBusy.value = true;
   try {
     let card;
@@ -724,7 +913,7 @@ async function resolveLibraryAction(destination) {
         library.value.unshift(pendingAction.card);
       } else if (destination === "graveyard") {
         library.value.pop();
-        pendingAction.card.zone = "graveyard";
+        moveLocalCardToZone(pendingAction.card, "graveyard", "library");
         cardsInZones.value.push(pendingAction.card);
       }
     }
@@ -773,6 +962,7 @@ async function selectOpponent(playerId) {
   isLoadingOpponentDecks.value = false;
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
+  resetLocalHistory();
 
   if (
     selectedLocalDeckId.value &&
@@ -785,6 +975,7 @@ async function selectOpponent(playerId) {
     library.value = [];
     removePlayerCards("local");
   }
+  resetLocalHistory();
   if (!playerId) return;
 
   isLoadingOpponentDecks.value = true;
@@ -818,6 +1009,7 @@ function selectOpponentDeck(deckId) {
   removePlayerCards("opponent");
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
+  resetLocalHistory();
 }
 
 async function loadOpponentDeck() {
@@ -838,6 +1030,7 @@ async function loadOpponentDeck() {
     opponentLibrary.value = deckState.library;
     cardsInZones.value.push(...deckState.commanderCards);
     if (deckState.commanderCards.length) format.value = "commander";
+    resetLocalHistory();
   } catch (caught) {
     if (selectedOpponentDeckId.value === deckId) {
       opponentError.value = `Couldn't load this deck: ${caught.message}`;
@@ -877,13 +1070,13 @@ function drawCard(destination = "hand", source = library) {
   if (!card) return;
   for (const groupCard of getGroupMembers(card)) {
     removeCardFromCollections(groupCard);
-    groupCard.zone = destination;
+    moveLocalCardToZone(groupCard, destination, groupCard.zone || "library");
     cardsInZones.value.push(groupCard);
   }
 }
 
 async function drawStartingHand() {
-  if (openingHandButtonDisabled.value || openingHandActionBusy.value) return;
+  if (openingHandButtonDisabled.value || openingHandActionBusy.value || isUndoPending.value) return;
   if (isLiveGame.value) {
     openingHandActionBusy.value = true;
     try {
@@ -898,9 +1091,7 @@ async function drawStartingHand() {
     if (mulliganCount.value >= 6) return;
     const hand = cardsInZones.value.filter((card) => card.owner === "local" && card.zone === "hand");
     for (const card of hand) {
-      card.groupId = null;
-      card.groupOrder = null;
-      delete card.zone;
+      moveLocalCardToZone(card, "library", card.zone);
       library.value.push(card);
     }
     shuffleCards(library.value);
@@ -915,7 +1106,8 @@ async function drawStartingHand() {
 }
 
 async function keepStartingHand() {
-  if (!hasDrawnOpeningHand.value || hasKeptOpeningHand.value || openingHandActionBusy.value) return;
+  if (!hasDrawnOpeningHand.value || hasKeptOpeningHand.value ||
+    openingHandActionBusy.value || isUndoPending.value) return;
   if (isLiveGame.value) {
     openingHandActionBusy.value = true;
     try {
@@ -991,10 +1183,10 @@ function moveCard(card, zone) {
       continue;
     }
     if (zone === "library") {
-      delete movedCard.zone;
+      moveLocalCardToZone(movedCard, zone, movedCard.zone);
       library.value.push(movedCard);
     } else {
-      movedCard.zone = zone;
+      moveLocalCardToZone(movedCard, zone, movedCard.zone);
       cardsInZones.value.push(movedCard);
     }
   }
@@ -1056,7 +1248,7 @@ function groupCards(firstId, secondId) {
   }
 
   removeCardFromGroup(firstCard);
-  firstCard.zone = secondCard.zone;
+  moveLocalCardToZone(firstCard, secondCard.zone, firstCard.zone);
   let groupId = secondCard.groupId;
   if (!groupId) {
     groupId = `card-group-${nextCardGroupId++}`;
@@ -1134,6 +1326,7 @@ function closePreview() {
 }
 
 function addCounter(card) {
+  if (!isPlayArea(card.zone)) return;
   const name = card.counterDraft.trim();
   if (!name) return;
   if (isLiveGame.value) {
@@ -1150,6 +1343,7 @@ function addCounter(card) {
 }
 
 function changeCounter(card, counter, amount) {
+  if (!isPlayArea(card.zone)) return;
   if (isLiveGame.value) {
     submitLiveAction({ type: "counter", gameId: card.gameId, name: counter.name, amount });
     return;
@@ -1169,6 +1363,7 @@ function changeLife(amount) {
 }
 
 function toggleTapped(card) {
+  if (!isPlayArea(card.zone)) return;
   if (isLiveGame.value) {
     if (card.owner === "local") submitLiveAction({ type: "tap", gameId: card.gameId, tapped: !card.tapped });
     return;
@@ -1177,6 +1372,7 @@ function toggleTapped(card) {
 }
 
 function toggleFaceDown(card) {
+  if (!isPlayArea(card.zone)) return;
   if (isLiveGame.value) {
     if (card.owner === "local") submitLiveAction({ type: "face-down", gameId: card.gameId, faceDown: !card.faceDown });
     return;
@@ -1185,6 +1381,7 @@ function toggleFaceDown(card) {
 }
 
 function changeFace(card, faceIndex) {
+  if (!isPlayArea(card.zone)) return;
   if (isLiveGame.value) {
     if (card.owner === "local") submitLiveAction({ type: "face", gameId: card.gameId, faceIndex });
     return;
@@ -1245,7 +1442,7 @@ function changeFormat(nextFormat) {
         <button
           v-if="liveGameFlow.started && liveGameFlow.hasPriority"
           type="button"
-          :disabled="!canPassLivePriority || isLiveFlowBusy"
+          :disabled="!canPassLivePriority || isLiveFlowBusy || isUndoPending"
           @click="submitLiveFlowAction('flow-pass-priority')"
         >
           Pass priority
@@ -1253,7 +1450,7 @@ function changeFormat(nextFormat) {
         <button
           v-else-if="liveGameFlow.started && liveGameFlow.canAdvance"
           type="button"
-          :disabled="!canControlLiveFlow || isLiveFlowBusy"
+          :disabled="!canControlLiveFlow || isLiveFlowBusy || isUndoPending"
           @click="submitLiveFlowAction('flow-advance')"
         >
           Next step
@@ -1261,19 +1458,51 @@ function changeFormat(nextFormat) {
         <button
           v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
           type="button"
-          :disabled="isLiveFlowBusy"
+          :disabled="isLiveFlowBusy || isUndoPending"
           @click="submitLiveFlowAction('flow-hold-priority')"
         >
           Hold priority
         </button>
         <button
           type="button"
-          :disabled="!canEndLiveTurn || isLiveFlowBusy"
+          :disabled="!canEndLiveTurn || isLiveFlowBusy || isUndoPending"
           @click="submitLiveFlowAction('flow-end-turn')"
         >
           End turn
         </button>
       </div>
+    </div>
+    <div v-if="!isLiveGame" class="history-toolbar" role="group" aria-label="Local game history">
+      <button type="button" :disabled="!localUndoAvailable" @click="undoLocalActions()">Undo</button>
+      <button type="button" :disabled="!localRedoAvailable" @click="redoLocalAction">Redo</button>
+      <span>{{ localHistory.index }} actions · {{ localHistory.entries.length - 1 - localHistory.index }} redo</span>
+    </div>
+    <div v-else class="history-toolbar" role="group" aria-label="Game rewind">
+      <template v-if="isUndoPending">
+        <span>
+          {{ canRespondToUndo
+            ? `${liveUndo.pending.requesterName} requests rewinding ${liveUndo.pending.actionCount} actions.`
+            : `Waiting for the opponent to confirm rewinding ${liveUndo.pending.actionCount} actions.` }}
+        </span>
+        <template v-if="canRespondToUndo">
+          <button type="button" :disabled="isUndoBusy" @click="respondToLiveUndo(true)">Accept rewind</button>
+          <button type="button" :disabled="isUndoBusy" @click="respondToLiveUndo(false)">Reject</button>
+        </template>
+      </template>
+      <template v-else-if="canRequestUndo">
+        <label for="undo-action-count">Rewind</label>
+        <input
+          id="undo-action-count"
+          v-model.number="undoActionCount"
+          type="number"
+          min="1"
+          :max="liveUndo.available"
+          aria-label="Number of actions to rewind"
+        />
+        <span>actions</span>
+        <button type="button" :disabled="isUndoBusy" @click="requestLiveUndo">Request</button>
+      </template>
+      <span v-else>{{ liveUndo?.available ? "Only the active player can request a rewind." : "No actions available to rewind." }}</span>
     </div>
     <p v-if="selectedGroupCard" class="sr-only" role="status">
       {{ selectedGroupCard.name }} selected. Choose another card's group action, or cancel from this card's action menu.
@@ -1416,11 +1645,11 @@ function changeFormat(nextFormat) {
                       <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                     </template>
                   </button>
-                  <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                  <span v-if="isPlayArea(card.zone) && card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
                     <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
                   </span>
                   <button
-                    v-if="(!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
+                    v-if="isPlayArea(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                     class="face-down-toggle"
                     type="button"
                     :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
@@ -1432,11 +1661,11 @@ function changeFormat(nextFormat) {
                   </button>
                   <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
-                    <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
+                    <button v-if="isPlayArea(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
                       {{ card.tapped ? "Untap" : "Tap" }}
                     </button>
                     <button
-                      v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
+                      v-if="isPlayArea(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
                       class="tap-button"
                       type="button"
                       :disabled="!canUseLiveGameActions"
@@ -1448,9 +1677,9 @@ function changeFormat(nextFormat) {
                       {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                     </button>
                     <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
-                    <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                    <label v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                     <select
-                      v-if="!card.faceDown && card.faces?.length > 1"
+                      v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1"
                       :id="`face-${card.gameId}`"
                       :value="card.faceIndex || 0"
                       :disabled="!canUseLiveGameActions"
@@ -1464,7 +1693,7 @@ function changeFormat(nextFormat) {
                         {{ destination.label }}
                       </option>
                     </select>
-                    <form class="counter-form" @submit.prevent="addCounter(card)">
+                    <form v-if="isPlayArea(card.zone)" class="counter-form" @submit.prevent="addCounter(card)">
                       <label :for="`counter-${card.gameId}`">Add a counter</label>
                       <div>
                         <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
@@ -1545,7 +1774,7 @@ function changeFormat(nextFormat) {
               <button
                 v-if="hasDrawnOpeningHand"
                 type="button"
-                :disabled="hasKeptOpeningHand || openingHandActionBusy"
+                :disabled="hasKeptOpeningHand || openingHandActionBusy || isUndoPending"
                 @click="keepStartingHand"
               >
                 {{ hasKeptOpeningHand ? "Hand kept" : "Keep hand" }}
@@ -1604,11 +1833,11 @@ function changeFormat(nextFormat) {
                     <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                   </template>
                 </button>
-                <span v-if="card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                <span v-if="isPlayArea(card.zone) && card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
                   <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
                 </span>
                 <button
-                  v-if="(!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
+                  v-if="isPlayArea(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                   class="face-down-toggle"
                   type="button"
                   :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
@@ -1620,11 +1849,11 @@ function changeFormat(nextFormat) {
                 </button>
                 <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
-                  <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
+                  <button v-if="isPlayArea(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
                     {{ card.tapped ? "Untap" : "Tap" }}
                   </button>
                   <button
-                    v-if="entry.groupId && card.gameId !== entry.mainCard.gameId"
+                    v-if="isPlayArea(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
                     class="tap-button"
                     type="button"
                     :disabled="!canUseLiveGameActions"
@@ -1636,9 +1865,9 @@ function changeFormat(nextFormat) {
                     {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                   </button>
                   <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
-                  <label v-if="!card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                  <label v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                   <select
-                    v-if="!card.faceDown && card.faces?.length > 1"
+                    v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1"
                     :id="`face-${card.gameId}`"
                     :value="card.faceIndex || 0"
                     :disabled="!canUseLiveGameActions"
@@ -1652,14 +1881,14 @@ function changeFormat(nextFormat) {
                       {{ destination.label }}
                     </option>
                   </select>
-                  <form class="counter-form" @submit.prevent="addCounter(card)">
+                  <form v-if="isPlayArea(card.zone)" class="counter-form" @submit.prevent="addCounter(card)">
                     <label :for="`counter-${card.gameId}`">Add a counter</label>
                     <div>
                       <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
                       <button type="submit" :disabled="!canUseLiveGameActions">Add</button>
                     </div>
                   </form>
-                  <div v-if="card.counters.length" class="counter-list">
+                  <div v-if="isPlayArea(card.zone) && card.counters.length" class="counter-list">
                     <div v-for="counter in card.counters" :key="counter.name">
                       <span>{{ counter.name }}: {{ counter.count }}</span>
                       <button type="button" :disabled="!canUseLiveGameActions" :aria-label="`Remove one ${counter.name} counter`" @click="changeCounter(card, counter, -1)">−</button>
@@ -1720,11 +1949,11 @@ function changeFormat(nextFormat) {
         />
         <p>{{ pendingLibraryAction.card.typeLine }}</p>
         <div class="library-action-choices">
-          <button type="button" :disabled="isLibraryActionBusy" @click="resolveLibraryAction('top')">Keep on top</button>
+          <button type="button" :disabled="isLibraryActionBusy || isUndoPending" @click="resolveLibraryAction('top')">Keep on top</button>
           <button
             v-if="pendingLibraryAction.method === 'scry'"
             type="button"
-            :disabled="isLibraryActionBusy"
+            :disabled="isLibraryActionBusy || isUndoPending"
             @click="resolveLibraryAction('bottom')"
           >
             Put on bottom
@@ -1732,7 +1961,7 @@ function changeFormat(nextFormat) {
           <button
             v-else
             type="button"
-            :disabled="isLibraryActionBusy"
+            :disabled="isLibraryActionBusy || isUndoPending"
             @click="resolveLibraryAction('graveyard')"
           >
             Put in graveyard
@@ -1770,7 +1999,7 @@ function changeFormat(nextFormat) {
               <strong>{{ card.name }}</strong>
               <small>{{ card.type_line }}</small>
             </div>
-            <button type="button" :disabled="isCreatingToken" :aria-label="`Add ${card.name} token`" @click="createToken(card)">
+            <button type="button" :disabled="isCreatingToken || !canUseLiveGameActions" :aria-label="`Add ${card.name} token`" @click="createToken(card)">
               {{ isCreatingToken ? "Adding…" : "Add" }}
             </button>
           </div>

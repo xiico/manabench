@@ -1,6 +1,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { applyAction, expirePriorityWindow, peekLibrary, publicState, startGame } = require("../src/multiplayer");
+const {
+  applyAction,
+  expirePriorityWindow,
+  peekLibrary,
+  publicState,
+  requestUndo,
+  respondToUndo,
+  startGame
+} = require("../src/multiplayer");
 
 function createRoom() {
   const cards = (prefix) => [
@@ -94,6 +102,76 @@ test("game actions update shared state and cannot modify another player's cards"
     /cannot be moved/
   );
   assert.equal(room.revision, revision);
+});
+
+test("zone changes reset card attributes while moving between play areas preserves them", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  const libraryCard = room.game.cards.find((item) => item.ownerId === "alpha" && item.zone === "library");
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "tap", gameId: libraryCard.gameId, tapped: true }),
+    /only be changed in play areas/
+  );
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "counter", gameId: libraryCard.gameId, name: "+1/+1", amount: 1 }),
+    /only be changed in play areas/
+  );
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const card = room.game.cards.find((item) => item.ownerId === "alpha" && item.zone === "hand");
+  applyAction(room, "alpha", { type: "move", gameId: card.gameId, zone: "battlefield" });
+  card.tapped = true;
+  card.faceDown = true;
+  card.faceIndex = 1;
+  card.counters = [{ name: "+1/+1", count: 2 }];
+
+  applyAction(room, "alpha", { type: "move", gameId: card.gameId, zone: "combat" });
+  assert.equal(card.tapped, true);
+  assert.equal(card.counters[0].count, 2);
+
+  applyAction(room, "alpha", { type: "move", gameId: card.gameId, zone: "graveyard" });
+  assert.equal(card.tapped, false);
+  assert.equal(card.faceDown, false);
+  assert.equal(card.faceIndex, 0);
+  assert.deepEqual(card.counters, []);
+});
+
+test("remote rewind requests freeze actions and require opponent confirmation", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, { type: "life", amount: 3 });
+  applyAction(room, activePlayerId, { type: "life", amount: -1 });
+  assert.equal(publicState(room, activePlayerId).game.undo.available, 6);
+
+  requestUndo(room, activePlayerId, 2);
+  assert.equal(publicState(room, opponentId).game.undo.pending.actionCount, 2);
+  assert.throws(() => applyAction(room, activePlayerId, { type: "life", amount: 1 }), /rewind request is pending/);
+  assert.throws(() => respondToUndo(room, activePlayerId, true), /Only the opponent/);
+  respondToUndo(room, opponentId, true);
+
+  assert.equal(room.game.players.find((player) => player.userId === activePlayerId).life, 20);
+  assert.equal(room.pendingUndo, null);
+  assert.equal(publicState(room, activePlayerId).game.undo.available, 4);
+});
+
+test("rejecting a rewind request leaves the game unchanged", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, { type: "life", amount: 2 });
+
+  requestUndo(room, activePlayerId, 1);
+  respondToUndo(room, opponentId, false);
+
+  assert.equal(room.game.players.find((player) => player.userId === activePlayerId).life, 22);
+  assert.equal(room.pendingUndo, null);
 });
 
 test("opening hands redraw fewer cards after a mulligan and stop after keeping", () => {

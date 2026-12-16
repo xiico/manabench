@@ -10,7 +10,9 @@ const userRooms = new Map();
 const pendingRoomUsers = new Set();
 const roomLifetimeMs = 2 * 60 * 60 * 1000;
 const priorityWindowMs = 5000;
+const maxGameHistoryEntries = 101;
 const playableZones = new Set(["hand", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
+const cardAttributeZones = new Set(["battlefield", "combat"]);
 const flowSteps = [
   { phase: "Beginning", step: "Untap step", hasPriority: false },
   { phase: "Beginning", step: "Upkeep", hasPriority: true },
@@ -27,6 +29,41 @@ const flowSteps = [
 ];
 
 class MultiplayerError extends Error {}
+
+function cloneGameState(game) {
+  return {
+    ...game,
+    players: game.players.map((player) => ({ ...player, library: [...player.library] })),
+    cards: game.cards.map((card) => ({
+      ...card,
+      counters: (card.counters || []).map((counter) => ({ ...counter }))
+    })),
+    flow: { ...game.flow }
+  };
+}
+
+function makeGameHistoryEntry(game) {
+  const snapshot = cloneGameState(game);
+  const priorityRemainingMs = snapshot.flow.priorityDeadlineAt === null
+    ? null
+    : Math.max(0, snapshot.flow.priorityDeadlineAt - Date.now());
+  snapshot.flow.priorityDeadlineAt = null;
+  return { game: snapshot, priorityRemainingMs };
+}
+
+function recordGameHistory(room) {
+  room.gameHistory ||= [];
+  room.gameHistory.push(makeGameHistoryEntry(room.game));
+  if (room.gameHistory.length > maxGameHistoryEntries) room.gameHistory.shift();
+}
+
+function restoreGameHistoryEntry(entry) {
+  const game = cloneGameState(entry.game);
+  if (entry.priorityRemainingMs !== null) {
+    game.flow.priorityDeadlineAt = Date.now() + entry.priorityRemainingMs;
+  }
+  return game;
+}
 
 function getRoomError(error, fallback) {
   if (error instanceof MultiplayerError) return error.message;
@@ -100,6 +137,9 @@ function startGame(room) {
       stepIndex: 0
     }
   };
+  room.gameHistory = [];
+  room.pendingUndo = null;
+  recordGameHistory(room);
   room.status = "ready";
 }
 
@@ -148,12 +188,13 @@ function advanceFlowStep(game) {
 
 function expirePriorityWindow(room, now = Date.now()) {
   const flow = room.game?.flow;
-  if (!flow?.priorityDeadlineAt || flow.priorityDeadlineAt > now ||
+  if (room.pendingUndo || !flow?.priorityDeadlineAt || flow.priorityDeadlineAt > now ||
     !flowSteps[flow.stepIndex].hasPriority ||
     flow.priorityPlayerId === flow.activePlayerId || room.status !== "ready") {
     return false;
   }
   advanceFlowStep(room.game);
+  recordGameHistory(room);
   room.revision += 1;
   room.lastActivity = now;
   return true;
@@ -215,6 +256,14 @@ function publicState(room, viewerId) {
     game: game ? {
       format: game.format,
       cards,
+      undo: {
+        available: Math.max(0, (room.gameHistory?.length || 1) - 1),
+        pending: room.pendingUndo ? {
+          requestedBy: room.pendingUndo.requestedBy,
+          requesterName: room.players[room.pendingUndo.requestedBy]?.username || "Opponent",
+          actionCount: room.pendingUndo.actionCount
+        } : null
+      },
       flow: {
         started: game.flow.started,
         activePlayerId: game.flow.activePlayerId,
@@ -239,6 +288,7 @@ function findCard(game, gameId) {
 
 function peekLibrary(room, userId, action) {
   if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
+  if (room.pendingUndo) throw new Error("A rewind request is pending.");
   if (!["scry", "surveil"].includes(action)) throw new Error("Invalid library action.");
   const player = assertGameActionControl(room, userId);
   const card = findCard(room.game, player.library.at(-1));
@@ -280,6 +330,61 @@ function removeGameCard(game, card) {
     return;
   }
   remaining.forEach((member, order) => { member.groupOrder = order; });
+}
+
+function resetCardForZoneChange(card) {
+  card.tapped = false;
+  card.counters = [];
+  card.faceDown = false;
+  card.faceIndex = 0;
+}
+
+function moveGameCardToZone(card, zone) {
+  const inPlayZone = (value) => ["battlefield", "combat"].includes(value);
+  if (card.zone !== zone && !(inPlayZone(card.zone) && inPlayZone(zone))) {
+    resetCardForZoneChange(card);
+  }
+  card.zone = zone;
+}
+
+function requestUndo(room, userId, actionCount) {
+  if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
+  if (room.pendingUndo) throw new Error("A rewind request is already pending.");
+  if (room.game.flow.activePlayerId !== userId) throw new Error("Only the active player can request a rewind.");
+  const available = Math.max(0, (room.gameHistory?.length || 1) - 1);
+  if (!Number.isInteger(actionCount) || actionCount < 1 || actionCount > available) {
+    throw new Error("Choose a valid number of actions to rewind.");
+  }
+  const opponentId = Object.keys(room.players).find((id) => id !== userId);
+  if (!opponentId) throw new Error("There is no opponent in this game.");
+  const deadline = room.game.flow.priorityDeadlineAt;
+  room.pendingUndo = {
+    requestedBy: userId,
+    opponentId,
+    actionCount,
+    targetIndex: room.gameHistory.length - 1 - actionCount,
+    priorityRemainingMs: deadline ? Math.max(0, deadline - Date.now()) : null
+  };
+  room.game.flow.priorityDeadlineAt = null;
+  room.revision += 1;
+  room.lastActivity = Date.now();
+}
+
+function respondToUndo(room, userId, accept) {
+  const pending = room.pendingUndo;
+  if (!pending) throw new Error("There is no rewind request to respond to.");
+  if (pending.opponentId !== userId) throw new Error("Only the opponent can respond to this rewind request.");
+  if (typeof accept !== "boolean") throw new Error("Choose whether to accept the rewind request.");
+
+  if (accept) {
+    room.game = restoreGameHistoryEntry(room.gameHistory[pending.targetIndex]);
+    room.gameHistory = room.gameHistory.slice(0, pending.targetIndex + 1);
+  } else if (pending.priorityRemainingMs !== null) {
+    room.game.flow.priorityDeadlineAt = Date.now() + pending.priorityRemainingMs;
+  }
+  room.pendingUndo = null;
+  room.revision += 1;
+  room.lastActivity = Date.now();
 }
 
 function isScryfallImageUrl(value) {
@@ -330,6 +435,7 @@ function normalizeTokenData(token) {
 
 function applyAction(room, userId, action) {
   if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
+  if (room.pendingUndo) throw new Error("A rewind request is pending.");
   if (!action || typeof action.type !== "string") throw new Error("Invalid game action.");
   const game = room.game;
   const player = playerState(room, userId);
@@ -348,7 +454,7 @@ function applyAction(room, userId, action) {
         if (player.mulliganCount >= 6) throw new Error("You cannot mulligan below one card.");
         const hand = game.cards.filter((card) => card.ownerId === userId && card.zone === "hand");
         for (const card of hand) {
-          card.zone = "library";
+          moveGameCardToZone(card, "library");
           card.groupId = null;
           card.groupOrder = null;
           if (!player.library.includes(card.gameId)) player.library.push(card.gameId);
@@ -361,7 +467,7 @@ function applyAction(room, userId, action) {
       }
       for (let index = 0; index < count && player.library.length; index += 1) {
         const card = findCard(game, player.library.pop());
-        card.zone = "hand";
+        moveGameCardToZone(card, "hand");
       }
       break;
     }
@@ -434,7 +540,7 @@ function applyAction(room, userId, action) {
       if (!Number.isInteger(count) || count < 1 || count > 7) throw new Error("Invalid draw count.");
       for (let index = 0; index < count && player.library.length; index += 1) {
         const card = findCard(game, player.library.pop());
-        card.zone = action.type === "mill" ? "graveyard" : "hand";
+        moveGameCardToZone(card, action.type === "mill" ? "graveyard" : "hand");
       }
       break;
     }
@@ -456,7 +562,7 @@ function applyAction(room, userId, action) {
         player.library.unshift(card.gameId);
       } else if (action.destination === "graveyard") {
         player.library.pop();
-        card.zone = "graveyard";
+        moveGameCardToZone(card, "graveyard");
       }
       break;
     }
@@ -525,7 +631,7 @@ function applyAction(room, userId, action) {
           removeGameCard(game, member);
           continue;
         }
-        member.zone = destination;
+        moveGameCardToZone(member, destination);
         member.controllerId = ["battlefield", "combat"].includes(destination)
           ? opponentId || userId
           : member.ownerId;
@@ -542,6 +648,7 @@ function applyAction(room, userId, action) {
     case "face-down": {
       const card = findCard(game, action.gameId);
       if (!card || card.ownerId !== userId) throw new Error("This card is not yours.");
+      if (!cardAttributeZones.has(card.zone)) throw new Error("Card attributes can only be changed in play areas.");
       const value = action.type === "tap" ? action.tapped : action.faceDown;
       if (typeof value !== "boolean") throw new Error("Invalid card state.");
       if (action.type === "tap") card.tapped = value;
@@ -554,6 +661,7 @@ function applyAction(room, userId, action) {
         action.faceIndex < 0 || action.faceIndex >= (card.faces?.length || 1)) {
         throw new Error("Invalid card face.");
       }
+      if (!cardAttributeZones.has(card.zone)) throw new Error("Card attributes can only be changed in play areas.");
       card.faceIndex = action.faceIndex;
       break;
     }
@@ -564,6 +672,7 @@ function applyAction(room, userId, action) {
         ![-1, 1].includes(action.amount)) {
         throw new Error("Invalid counter change.");
       }
+      if (!cardAttributeZones.has(card.zone)) throw new Error("Counters can only be changed in play areas.");
       const name = action.name.trim();
       const counter = card.counters.find((item) => item.name.toLowerCase() === name.toLowerCase());
       if (counter) {
@@ -603,7 +712,7 @@ function applyAction(room, userId, action) {
           remaining[0].groupOrder = null;
         }
       }
-      first.zone = second.zone;
+      moveGameCardToZone(first, second.zone);
       first.controllerId = second.controllerId || second.ownerId;
       first.groupId = groupId;
       first.groupOrder = Math.max(0, ...members.map((item) => item.groupOrder ?? 0)) + 1;
@@ -629,6 +738,7 @@ function applyAction(room, userId, action) {
   if (action.type !== "flow-pass-priority" && action.type !== "flow-hold-priority") {
     pausePriorityWindow(room, userId);
   }
+  recordGameHistory(room);
   room.revision += 1;
   room.lastActivity = Date.now();
 }
@@ -663,6 +773,10 @@ function clearPriorityTimer(room) {
 }
 
 function syncPriorityTimer(io, room) {
+  if (room.pendingUndo) {
+    clearPriorityTimer(room);
+    return;
+  }
   const deadline = room.game?.flow?.priorityDeadlineAt;
   if (!deadline) {
     clearPriorityTimer(room);
@@ -743,6 +857,8 @@ function attachMultiplayer(io) {
           players: { [currentPlayer.userId]: player },
           status: "waiting",
           game: null,
+          gameHistory: [],
+          pendingUndo: null,
           priorityTimer: null,
           priorityTimerDeadline: null,
           revision: 0,
@@ -840,6 +956,36 @@ function attachMultiplayer(io) {
       }
     });
 
+    socket.on("game:undo-request", (payload = {}, ack) => {
+      const code = payload && typeof payload === "object" ? payload.code : "";
+      const actionCount = payload && typeof payload === "object" ? payload.actionCount : null;
+      try {
+        const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
+        if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
+        requestUndo(room, currentPlayer.userId, actionCount);
+        syncPriorityTimer(io, room);
+        reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
+        broadcastRoom(io, room);
+      } catch (error) {
+        reply(ack, { ok: false, error: error.message || "Could not request a rewind." });
+      }
+    });
+
+    socket.on("game:undo-response", (payload = {}, ack) => {
+      const code = payload && typeof payload === "object" ? payload.code : "";
+      const accept = payload && typeof payload === "object" ? payload.accept : null;
+      try {
+        const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
+        if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
+        respondToUndo(room, currentPlayer.userId, accept);
+        syncPriorityTimer(io, room);
+        reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
+        broadcastRoom(io, room);
+      } catch (error) {
+        reply(ack, { ok: false, error: error.message || "Could not respond to the rewind request." });
+      }
+    });
+
     socket.on("game:look", (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const action = payload && typeof payload === "object" ? payload.action : null;
@@ -897,4 +1043,13 @@ function attachMultiplayer(io) {
   cleanup.unref();
 }
 
-module.exports = { attachMultiplayer, applyAction, expirePriorityWindow, peekLibrary, publicState, startGame };
+module.exports = {
+  attachMultiplayer,
+  applyAction,
+  expirePriorityWindow,
+  peekLibrary,
+  publicState,
+  requestUndo,
+  respondToUndo,
+  startGame
+};
