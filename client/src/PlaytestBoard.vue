@@ -164,6 +164,7 @@ const openingHandKept = ref(false);
 const openingHandActionBusy = ref(false);
 const draggedCardId = ref(null);
 const draggedCardElement = ref(null);
+const draggedCardOffset = ref(null);
 const groupSelection = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
@@ -266,6 +267,7 @@ function restoreLocalGameState(state) {
   groupSelection.value = null;
   draggedCardId.value = null;
   draggedCardElement.value = null;
+  draggedCardOffset.value = null;
   focusedCard.value = null;
   pinnedCardId.value = null;
 }
@@ -1336,11 +1338,18 @@ function startCardDrag(card, event) {
     (!multiplayerMode.value || card.owner === "local");
   draggedCardId.value = canDrag ? card.gameId : null;
   draggedCardElement.value = canDrag ? event.currentTarget : null;
+  const draggedGroup = event.currentTarget.closest(".card-group") || event.currentTarget;
+  const bounds = draggedGroup.getBoundingClientRect();
+  draggedCardOffset.value = canDrag ? {
+    x: event.clientX - (bounds.left + bounds.width / 2),
+    y: event.clientY - (bounds.top + bounds.height / 2)
+  } : null;
 }
 
 function clearDraggedCard() {
   draggedCardId.value = null;
   draggedCardElement.value = null;
+  draggedCardOffset.value = null;
 }
 
 function dropOnZone(zone, event) {
@@ -1367,7 +1376,8 @@ function handleZoneDrop(zone, event) {
 }
 
 function getBattlefieldDropPosition(event) {
-  const surface = event.currentTarget.querySelector(".zone-cards, .opponent-zone-cards") || event.currentTarget;
+  const dropZone = event.currentTarget.closest(".game-zone, .opponent-zone");
+  const surface = dropZone?.querySelector(".zone-cards, .opponent-zone-cards") || event.currentTarget.querySelector(".zone-cards, .opponent-zone-cards") || event.currentTarget;
   const bounds = surface.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return null;
   const draggedGroup = draggedCardElement.value?.closest(".card-group") || draggedCardElement.value;
@@ -1381,9 +1391,11 @@ function getBattlefieldDropPosition(event) {
     if (margin >= 50) return 50;
     return Math.min(100 - margin, Math.max(margin, value));
   };
+  const centerX = event.clientX - (draggedCardOffset.value?.x || 0);
+  const centerY = event.clientY - (draggedCardOffset.value?.y || 0);
   return {
-    x: Math.round(clampCenter(((event.clientX - bounds.left) / bounds.width) * 100, bounds.width, cardWidth) * 100) / 100,
-    y: Math.round(clampCenter(((event.clientY - bounds.top) / bounds.height) * 100, bounds.height, cardHeight) * 100) / 100
+    x: Math.round(clampCenter(((centerX - bounds.left) / bounds.width) * 100, bounds.width, cardWidth) * 100) / 100,
+    y: Math.round(clampCenter(((centerY - bounds.top) / bounds.height) * 100, bounds.height, cardHeight) * 100) / 100
   };
 }
 
@@ -1471,9 +1483,17 @@ function selectCardForGrouping(card, event) {
   event.currentTarget.closest("details").open = false;
 }
 
-function dropOnCard(card) {
+function dropOnCard(card, event) {
   if (!canUseLiveGameActions.value) {
     clearDraggedCard();
+    return;
+  }
+  if (draggedCardId.value === card.gameId) {
+    if (["battlefield", "opponent-battlefield"].includes(card.zone)) {
+      dropOnZone(card.zone, event);
+    } else {
+      clearDraggedCard();
+    }
     return;
   }
   groupCards(draggedCardId.value, card.gameId);
@@ -1833,7 +1853,7 @@ function changeFormat(nextFormat) {
                   @dragstart="startCardDrag(card, $event)"
                   @dragend="clearDraggedCard"
                   @dragover.prevent.stop
-                  @drop.prevent.stop="dropOnCard(card)"
+                  @drop.prevent.stop="dropOnCard(card, $event)"
                   @mouseenter="hoverCard(card)"
                   @mouseleave="clearFocusedCard(card)"
                 >
@@ -2028,7 +2048,7 @@ function changeFormat(nextFormat) {
                 @dragstart="startCardDrag(card, $event)"
                 @dragend="clearDraggedCard"
                 @dragover.prevent.stop
-                @drop.prevent.stop="dropOnCard(card)"
+                @drop.prevent.stop="dropOnCard(card, $event)"
                 @mouseenter="hoverCard(card)"
                 @mouseleave="clearFocusedCard(card)"
               >
