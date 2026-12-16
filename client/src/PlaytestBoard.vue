@@ -28,6 +28,7 @@ const isLibraryActionBusy = ref(false);
 const liveInviteCode = ref("");
 const liveRoomCode = ref("");
 const liveDeckId = ref("");
+const liveFormat = ref("constructed");
 const isLiveConnected = ref(false);
 const isLiveBusy = ref(false);
 const isLiveFlowBusy = ref(false);
@@ -726,7 +727,7 @@ async function createLiveRoom() {
   isLiveBusy.value = true;
   opponentError.value = "";
   try {
-    await emitLive("room:create", { deckId: liveDeckId.value });
+    await emitLive("room:create", { deckId: liveDeckId.value, format: liveFormat.value });
   } catch (caught) {
     opponentError.value = caught.message;
   } finally {
@@ -1569,7 +1570,7 @@ function changeFormat(nextFormat) {
 
     <main class="game-table" :class="{ 'commander-format': showCommanderZones }">
       <section class="opponent-half" aria-label="Remote player area">
-        <div class="opponent-heading">
+        <div class="opponent-heading" :class="{ 'multiplayer-heading': multiplayerMode }">
           <div>
             <span class="player-kicker">OPPONENT</span>
             <h2>{{ multiplayerMode ? liveOpponent?.username || "Opponent board" : "Opponent board" }}</h2>
@@ -1651,7 +1652,11 @@ function changeFormat(nextFormat) {
               <span v-else>{{ liveUndo?.available ? "Active player can rewind." : "No rewind available." }}</span>
             </div>
           </div>
-          <div class="format-toggle" role="group" aria-label="Playtest format">
+          <div v-if="multiplayerMode" class="format-info" aria-label="Game format">
+            <span class="format-label">FORMAT</span>
+            <span>{{ (multiplayerRoom?.format || format) === "commander" ? "Commander" : "Constructed" }}</span>
+          </div>
+          <div v-else class="format-toggle" role="group" aria-label="Playtest format">
             <span class="format-label">FORMAT</span>
             <button type="button" :disabled="!canUseLiveGameActions" :aria-pressed="format === 'constructed'" @click="changeFormat('constructed')">Constructed</button>
             <button type="button" :disabled="!canUseLiveGameActions" :aria-pressed="format === 'commander'" @click="changeFormat('commander')">Commander</button>
@@ -2113,6 +2118,11 @@ function changeFormat(nextFormat) {
               {{ savedDeck.name }}
             </option>
           </select>
+          <label for="online-format">Game format</label>
+          <select id="online-format" v-model="liveFormat">
+            <option value="constructed">Constructed</option>
+            <option value="commander">Commander</option>
+          </select>
           <button type="button" :disabled="!isLiveConnected || isLiveBusy || !liveDeckId" @click="createLiveRoom">
             {{ isLiveBusy ? "Creating…" : "Create room" }}
           </button>
@@ -2137,6 +2147,7 @@ function changeFormat(nextFormat) {
             <strong>{{ multiplayerRoom.code }}</strong>
             <button type="button" @click="copyLiveRoomCode">Copy</button>
           </div>
+          <p class="online-room-status">Format: {{ multiplayerRoom.format === "commander" ? "Commander" : "Constructed" }}</p>
           <div v-if="liveOwnPlayer && !liveOwnPlayer.deckName" class="online-opponent-deck">
             <p>{{ liveOpponent?.username || "The host" }} is ready. Choose your deck to start.</p>
             <label for="joiner-deck">Your saved deck</label>

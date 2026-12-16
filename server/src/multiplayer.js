@@ -127,7 +127,7 @@ function startGame(room) {
   room.game = {
     players,
     cards,
-    format: hasCommander ? "commander" : "constructed",
+    format: room.format || (hasCommander ? "commander" : "constructed"),
     flow: {
       started: false,
       activePlayerId: startingPlayerId,
@@ -276,6 +276,7 @@ function publicState(room, viewerId) {
     code: room.code,
     status: room.status,
     revision: room.revision,
+    format: room.format || room.game.format,
     players: snapshot.players,
     game: snapshot.game ? {
       ...snapshot.game,
@@ -600,9 +601,7 @@ function applyAction(room, userId, action) {
       break;
     }
     case "format":
-      if (!["constructed", "commander"].includes(action.format)) throw new Error("Invalid format.");
-      game.format = action.format;
-      break;
+      throw new Error("The game format cannot be changed after room creation.");
     case "create-token": {
       if (!Number.isInteger(action.count) || action.count < 1 || action.count > 20) {
         throw new Error("Token quantity must be between 1 and 20.");
@@ -777,6 +776,7 @@ function roomSummary(room, viewerId) {
     code: room.code,
     status: room.status,
     revision: room.revision,
+    format: room.format,
     players: Object.values(room.players).map((player) => ({
       id: player.userId,
       username: player.username,
@@ -865,12 +865,16 @@ function attachMultiplayer(io) {
     const currentPlayer = socket.data.player;
     socket.on("room:create", async (payload = {}, ack) => {
       const deckId = payload && typeof payload === "object" ? payload.deckId : "";
+      const format = payload && typeof payload === "object" ? payload.format : "";
       let reserved = false;
       try {
         if (userRooms.has(currentPlayer.userId) || pendingRoomUsers.has(currentPlayer.userId)) {
           throw new MultiplayerError("You already have an active game.");
         }
         if (!mongoose.isValidObjectId(deckId)) throw new MultiplayerError("Choose one of your saved decks.");
+        if (!["constructed", "commander"].includes(format)) {
+          throw new MultiplayerError("Choose a game format.");
+        }
         pendingRoomUsers.add(currentPlayer.userId);
         reserved = true;
         const deck = await Deck.findOne({ _id: deckId, ownerId: currentPlayer.userId }).lean();
@@ -882,6 +886,7 @@ function attachMultiplayer(io) {
         const player = { ...currentPlayer, socketId: socket.id, deck };
         const room = {
           code,
+          format,
           players: { [currentPlayer.userId]: player },
           status: "waiting",
           game: null,

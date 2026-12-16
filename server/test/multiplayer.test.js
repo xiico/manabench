@@ -66,6 +66,21 @@ function advanceToNextFlowStep(room) {
   }
 }
 
+test("a multiplayer room keeps its selected format after creation", () => {
+  const room = createRoom();
+  room.format = "constructed";
+  room.players.alpha.deck.cards[0].isCommander = true;
+
+  startReadyGame(room);
+
+  assert.equal(room.game.format, "constructed");
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "format", format: "commander" }),
+    /cannot be changed after room creation/
+  );
+  assert.equal(room.game.format, "constructed");
+});
+
 test("private hands, libraries, and face-down cards stay hidden from the opponent", () => {
   const room = createRoom();
   startReadyGame(room);
