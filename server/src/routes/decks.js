@@ -9,7 +9,7 @@ const router = express.Router();
 router.get("/", async (req, res, next) => {
   try {
     const decks = await Deck.find({ ownerId: req.userId })
-      .select("name updatedAt")
+      .select("name status updatedAt")
       .sort({ updatedAt: -1 })
       .lean();
     return res.json(decks);
