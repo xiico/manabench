@@ -18,6 +18,7 @@ const liveDialog = ref(null);
 const libraryActionDialog = ref(null);
 const tokenDialog = ref(null);
 const pendingLibraryAction = ref(null);
+const libraryLookCount = ref(1);
 const tokenSearchQuery = ref("");
 const tokenSearchResults = ref([]);
 const tokenSearchError = ref("");
@@ -25,6 +26,8 @@ const tokenQuantity = ref(1);
 const isSearchingTokens = ref(false);
 const isCreatingToken = ref(false);
 const isLibraryActionBusy = ref(false);
+const canBeginLibraryAction = computed(() => Number.isInteger(libraryLookCount.value) &&
+  libraryLookCount.value >= 1 && libraryLookCount.value <= library.value.length);
 const liveInviteCode = ref("");
 const liveRoomCode = ref("");
 const liveDeckId = ref("");
@@ -144,7 +147,7 @@ const initialDeckState = createDeckState(props.deck.cards);
 const library = ref(initialDeckState.library);
 const opponentLibrary = ref([]);
 const cardsInZones = ref(initialDeckState.commanderCards);
-const localDeck = ref(props.deck);
+const localDeck = ref(props.deck.id || props.deck.cards.length ? props.deck : null);
 const selectedLocalDeckId = ref(props.deck.id || "");
 const life = ref(20);
 const opponentLife = ref(null);
@@ -959,17 +962,25 @@ async function submitLiveFlowAction(type) {
 
 async function beginLibraryAction(method) {
   if (isLibraryActionBusy.value || isUndoPending.value) return;
+  const count = Number(libraryLookCount.value);
+  if (!Number.isInteger(count) || count < 1 || count > library.value.length) {
+    opponentError.value = "Choose a valid number of cards to look at.";
+    return;
+  }
   isLibraryActionBusy.value = true;
   try {
-    let card;
+    let cards;
     if (isLiveGame.value) {
-      const response = await emitLive("game:look", { code: liveRoomCode.value, action: method });
-      card = response.card;
+      const response = await emitLive("game:look", { code: liveRoomCode.value, action: method, count });
+      cards = response.cards;
     } else {
-      card = library.value.at(-1);
+      cards = library.value.slice(-count).reverse();
     }
-    if (!card) return;
-    pendingLibraryAction.value = { method, card };
+    if (!cards?.length) return;
+    pendingLibraryAction.value = {
+      method,
+      cards: cards.map((card) => ({ ...card, destination: "top" }))
+    };
     await nextTick();
     libraryActionDialog.value?.showModal();
   } catch (caught) {
@@ -979,7 +990,7 @@ async function beginLibraryAction(method) {
   }
 }
 
-async function resolveLibraryAction(destination) {
+async function resolveLibraryAction() {
   const pendingAction = pendingLibraryAction.value;
   if (!pendingAction || isLibraryActionBusy.value) return;
   isLibraryActionBusy.value = true;
@@ -988,19 +999,31 @@ async function resolveLibraryAction(destination) {
       const succeeded = await submitLiveAction({
         type: "library-look",
         method: pendingAction.method,
-        gameId: pendingAction.card.gameId,
-        destination
+        cards: pendingAction.cards.map(({ gameId, destination: cardDestination }) => ({
+          gameId,
+          destination: cardDestination
+        }))
       });
       if (!succeeded) return;
-    } else if (library.value.at(-1)?.gameId === pendingAction.card.gameId) {
-      if (destination === "bottom") {
-        library.value.pop();
-        library.value.unshift(pendingAction.card);
-      } else if (destination === "graveyard") {
-        library.value.pop();
-        moveLocalCardToZone(pendingAction.card, "graveyard", "library");
-        cardsInZones.value.push(pendingAction.card);
+    } else {
+      const lookedAt = library.value.slice(-pendingAction.cards.length).reverse();
+      if (lookedAt.some((card, index) => card.gameId !== pendingAction.cards[index].gameId)) {
+        opponentError.value = "The library changed. Please start the action again.";
+        return;
       }
+      library.value.splice(-lookedAt.length, lookedAt.length);
+      const cardsToTop = [];
+      const cardsToBottom = [];
+      for (const card of pendingAction.cards) {
+        if (card.destination === "top") cardsToTop.push(card);
+        else if (card.destination === "bottom") cardsToBottom.push(card);
+        else {
+          moveLocalCardToZone(card, "graveyard", "library");
+          cardsInZones.value.push(card);
+        }
+      }
+      library.value.push(...cardsToTop.reverse());
+      library.value.unshift(...cardsToBottom.reverse());
     }
     pendingLibraryAction.value = null;
     libraryActionDialog.value?.close();
@@ -1876,8 +1899,12 @@ function changeFormat(nextFormat) {
                 {{ hasKeptOpeningHand ? "Hand kept" : "Keep hand" }}
               </button>
               <button type="button" :disabled="!canUseLiveGameActions || !library.length" @click="millCard()">Mill</button>
-              <button type="button" :disabled="!canUseLiveGameActions || !library.length || isLibraryActionBusy" @click="beginLibraryAction('scry')">Scry 1</button>
-              <button type="button" :disabled="!canUseLiveGameActions || !library.length || isLibraryActionBusy" @click="beginLibraryAction('surveil')">Surveil 1</button>
+              <label class="library-look-count">
+                Cards
+                <input v-model.number="libraryLookCount" type="number" min="1" :max="library.length" step="1" aria-label="Number of cards to look at" :disabled="isLibraryActionBusy" />
+              </label>
+              <button type="button" :disabled="!canUseLiveGameActions || !canBeginLibraryAction || isLibraryActionBusy" @click="beginLibraryAction('scry')">Scry {{ libraryLookCount }}</button>
+              <button type="button" :disabled="!canUseLiveGameActions || !canBeginLibraryAction || isLibraryActionBusy" @click="beginLibraryAction('surveil')">Surveil {{ libraryLookCount }}</button>
               <button type="button" :disabled="!canUseLiveGameActions || library.length < 2" @click="shuffleLibrary()">Shuffle</button>
             </div>
           </div>
@@ -2035,33 +2062,36 @@ function changeFormat(nextFormat) {
       @cancel.prevent="cancelLibraryAction"
     >
       <div v-if="pendingLibraryAction" class="online-room-dialog-content">
-        <p class="player-kicker">{{ pendingLibraryAction.method === "scry" ? "SCRY 1" : "SURVEIL 1" }}</p>
-        <h2 id="library-action-title">{{ pendingLibraryAction.card.name }}</h2>
-        <img
-          v-if="pendingLibraryAction.card.imageUrl"
-          class="library-action-card-image"
-          :src="pendingLibraryAction.card.imageUrl"
-          :alt="pendingLibraryAction.card.name"
-        />
-        <p>{{ pendingLibraryAction.card.typeLine }}</p>
+        <p class="player-kicker">{{ pendingLibraryAction.method === "scry" ? "SCRY" : "SURVEIL" }} {{ pendingLibraryAction.cards.length }}</p>
+        <h2 id="library-action-title">Choose where each card goes</h2>
+        <div class="library-action-card-list">
+          <article v-for="(card, index) in pendingLibraryAction.cards" :key="card.gameId" class="library-action-card">
+            <img v-if="card.imageUrl" class="library-action-card-image" :src="card.imageUrl" :alt="card.name" />
+            <div class="library-action-card-details">
+              <h3>{{ index + 1 }}. {{ card.name }}</h3>
+              <p>{{ card.typeLine }}</p>
+              <div class="library-action-choices">
+                <button type="button" :aria-pressed="card.destination === 'top'" :disabled="isLibraryActionBusy || isUndoPending" @click="card.destination = 'top'">Keep on top</button>
+                <button
+                  v-if="pendingLibraryAction.method === 'scry'"
+                  type="button"
+                  :aria-pressed="card.destination === 'bottom'"
+                  :disabled="isLibraryActionBusy || isUndoPending"
+                  @click="card.destination = 'bottom'"
+                >Put on bottom</button>
+                <button
+                  v-else
+                  type="button"
+                  :aria-pressed="card.destination === 'graveyard'"
+                  :disabled="isLibraryActionBusy || isUndoPending"
+                  @click="card.destination = 'graveyard'"
+                >Put in graveyard</button>
+              </div>
+            </div>
+          </article>
+        </div>
         <div class="library-action-choices">
-          <button type="button" :disabled="isLibraryActionBusy || isUndoPending" @click="resolveLibraryAction('top')">Keep on top</button>
-          <button
-            v-if="pendingLibraryAction.method === 'scry'"
-            type="button"
-            :disabled="isLibraryActionBusy || isUndoPending"
-            @click="resolveLibraryAction('bottom')"
-          >
-            Put on bottom
-          </button>
-          <button
-            v-else
-            type="button"
-            :disabled="isLibraryActionBusy || isUndoPending"
-            @click="resolveLibraryAction('graveyard')"
-          >
-            Put in graveyard
-          </button>
+          <button type="button" :disabled="isLibraryActionBusy || isUndoPending" @click="resolveLibraryAction">Confirm</button>
           <button type="button" class="online-cancel-button" :disabled="isLibraryActionBusy" @click="cancelLibraryAction">Cancel</button>
         </div>
       </div>

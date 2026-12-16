@@ -134,7 +134,6 @@ function logout() {
 }
 
 function startPlaytest() {
-  if (!cards.value.length) return;
   playtestDeck.value = {
     id: activeDeckId.value,
     name: deckName.value.trim() || "Untitled deck",
@@ -610,8 +609,8 @@ async function copyDeckToCollection(deckId) {
           </ul>
 
           <div class="deck-footer">
-            <button class="playtest-button" type="button" :disabled="!cards.length" @click="startPlaytest">
-              Playtest deck
+            <button class="playtest-button" type="button" @click="startPlaytest">
+              {{ cards.length ? "Playtest deck" : "Open playtest" }}
             </button>
             <button class="save-button" type="button" :disabled="isSaving" @click="saveCurrentDeck">
               <span aria-hidden="true">↥</span> {{ isSaving ? "Saving…" : "Save deck" }}

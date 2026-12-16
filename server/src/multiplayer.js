@@ -315,26 +315,32 @@ function findCard(game, gameId) {
   return game.cards.find((card) => card.gameId === gameId);
 }
 
-function peekLibrary(room, userId, action) {
+function peekLibrary(room, userId, action, count) {
   if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
   if (room.pendingUndo) throw new Error("A rewind request is pending.");
   if (!["scry", "surveil"].includes(action)) throw new Error("Invalid library action.");
   const player = assertGameActionControl(room, userId);
-  const card = findCard(room.game, player.library.at(-1));
-  if (!card) return null;
+  if (!Number.isInteger(count) || count < 1 || count > player.library.length) {
+    throw new Error("Choose a valid number of cards to look at.");
+  }
+  const cards = player.library.slice(-count).reverse().map((gameId) => {
+    const card = findCard(room.game, gameId);
+    if (!card) throw new Error("The library state is invalid.");
+    return {
+      gameId: card.gameId,
+      name: card.name,
+      imageUrl: card.imageUrl,
+      typeLine: card.typeLine,
+      oracleText: card.oracleText,
+      faces: card.faces,
+      faceIndex: card.faceIndex
+    };
+  });
   if (pausePriorityWindow(room, userId)) {
     room.revision += 1;
     room.lastActivity = Date.now();
   }
-  return {
-    gameId: card.gameId,
-    name: card.name,
-    imageUrl: card.imageUrl,
-    typeLine: card.typeLine,
-    oracleText: card.oracleText,
-    faces: card.faces,
-    faceIndex: card.faceIndex
-  };
+  return cards;
 }
 
 function groupMembers(game, card) {
@@ -578,21 +584,34 @@ function applyAction(room, userId, action) {
       break;
     case "library-look": {
       if (!["scry", "surveil"].includes(action.method)) throw new Error("Invalid library action.");
-      const validDestination = action.destination === "top" ||
-        (action.method === "scry" && action.destination === "bottom") ||
-        (action.method === "surveil" && action.destination === "graveyard");
-      if (!validDestination) throw new Error("Invalid library action destination.");
-      const card = findCard(game, action.gameId);
-      if (player.library.at(-1) !== action.gameId || !card || card.ownerId !== userId) {
-        throw new Error("That card is no longer on top of your library.");
+      if (!Array.isArray(action.cards) || !action.cards.length || action.cards.length > player.library.length) {
+        throw new Error("Choose a valid number of cards to look at.");
       }
-      if (action.destination === "bottom") {
-        player.library.pop();
-        player.library.unshift(card.gameId);
-      } else if (action.destination === "graveyard") {
-        player.library.pop();
-        moveGameCardToZone(card, "graveyard");
+      const expectedCards = player.library.slice(-action.cards.length).reverse();
+      const selectedCards = action.cards.map((selection, index) => {
+        const validDestination = selection?.destination === "top" ||
+          (action.method === "scry" && selection?.destination === "bottom") ||
+          (action.method === "surveil" && selection?.destination === "graveyard");
+        if (!validDestination) throw new Error("Invalid library action destination.");
+        if (selection.gameId !== expectedCards[index]) {
+          throw new Error("Those cards are no longer on top of your library.");
+        }
+        const card = findCard(game, selection.gameId);
+        if (!card || card.ownerId !== userId) {
+          throw new Error("Those cards are no longer on top of your library.");
+        }
+        return { card, destination: selection.destination };
+      });
+      player.library.splice(-selectedCards.length, selectedCards.length);
+      const cardsToTop = [];
+      const cardsToBottom = [];
+      for (const { card, destination } of selectedCards) {
+        if (destination === "top") cardsToTop.push(card.gameId);
+        else if (destination === "bottom") cardsToBottom.push(card.gameId);
+        else moveGameCardToZone(card, "graveyard");
       }
+      player.library.push(...cardsToTop.reverse());
+      player.library.unshift(...cardsToBottom.reverse());
       break;
     }
     case "life": {
@@ -1040,12 +1059,13 @@ function attachMultiplayer(io) {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
         const revision = room.revision;
-        const card = peekLibrary(room, currentPlayer.userId, action);
+        const count = payload && typeof payload === "object" ? payload.count : null;
+        const cards = peekLibrary(room, currentPlayer.userId, action, count);
         if (room.revision !== revision) {
           syncPriorityTimer(io, room);
           broadcastRoom(io, room);
         }
-        reply(ack, { ok: true, card });
+        reply(ack, { ok: true, cards });
       } catch (error) {
         reply(ack, { ok: false, error: error.message || "Could not look at the top card." });
       }

@@ -252,34 +252,57 @@ test("a player cannot take game actions until they keep their opening hand", () 
   assert.equal(room.game.cards.filter((card) => card.ownerId === "alpha" && card.zone === "hand").length, 8);
 });
 
-test("scry and surveil inspect only the player's top card and resolve valid choices", () => {
+test("scry and surveil inspect multiple top cards and resolve each choice", () => {
   const room = createRoom();
   startReadyGame(room);
 
   const alpha = room.game.players.find((player) => player.userId === "alpha");
   const bravo = room.game.players.find((player) => player.userId === "bravo");
-  const alphaTop = alpha.library.at(-1);
+  const alphaTopCards = alpha.library.slice(-2).reverse();
   const bravoTop = bravo.library.at(-1);
-  const peekedCard = peekLibrary(room, "alpha", "scry");
+  const peekedCards = peekLibrary(room, "alpha", "scry", 2);
 
-  assert.equal(peekedCard.gameId, alphaTop);
-  assert.equal(publicState(room, "bravo").game.cards.some((card) => card.gameId === alphaTop), false);
-  assert.throws(() => peekLibrary(room, "alpha", "mill"), /Invalid library action/);
+  assert.deepEqual(peekedCards.map((card) => card.gameId), alphaTopCards);
+  assert.equal(publicState(room, "bravo").game.cards.some((card) => alphaTopCards.includes(card.gameId)), false);
+  assert.throws(() => peekLibrary(room, "alpha", "mill", 2), /Invalid library action/);
+  assert.throws(() => peekLibrary(room, "alpha", "scry", 3), /valid number/);
   assert.throws(
-    () => applyAction(room, "alpha", { type: "library-look", method: "scry", gameId: bravoTop, destination: "top" }),
+    () => applyAction(room, "alpha", {
+      type: "library-look",
+      method: "scry",
+      cards: [{ gameId: bravoTop, destination: "top" }, { gameId: alphaTopCards[1], destination: "top" }]
+    }),
     /no longer on top/
   );
 
-  applyAction(room, "alpha", { type: "library-look", method: "scry", gameId: alphaTop, destination: "bottom" });
-  assert.equal(alpha.library[0], alphaTop);
-  assert.equal(alpha.library.at(-1), alpha.library.find((gameId) => gameId !== alphaTop));
+  applyAction(room, "alpha", {
+    type: "library-look",
+    method: "scry",
+    cards: [
+      { gameId: alphaTopCards[0], destination: "bottom" },
+      { gameId: alphaTopCards[1], destination: "top" }
+    ]
+  });
+  assert.deepEqual(alpha.library, alphaTopCards);
 
-  const surveilTop = alpha.library.at(-1);
-  applyAction(room, "alpha", { type: "library-look", method: "surveil", gameId: surveilTop, destination: "graveyard" });
-  assert.equal(alpha.library.includes(surveilTop), false);
-  assert.equal(room.game.cards.find((card) => card.gameId === surveilTop).zone, "graveyard");
+  const surveilTopCards = alpha.library.slice(-2).reverse();
+  applyAction(room, "alpha", {
+    type: "library-look",
+    method: "surveil",
+    cards: [
+      { gameId: surveilTopCards[0], destination: "graveyard" },
+      { gameId: surveilTopCards[1], destination: "top" }
+    ]
+  });
+  assert.equal(alpha.library.includes(surveilTopCards[0]), false);
+  assert.equal(room.game.cards.find((card) => card.gameId === surveilTopCards[0]).zone, "graveyard");
+  assert.equal(alpha.library.at(-1), surveilTopCards[1]);
   assert.throws(
-    () => applyAction(room, "alpha", { type: "library-look", method: "surveil", gameId: surveilTop, destination: "graveyard" }),
+    () => applyAction(room, "alpha", {
+      type: "library-look",
+      method: "surveil",
+      cards: [{ gameId: surveilTopCards[0], destination: "graveyard" }]
+    }),
     /no longer on top/
   );
 });
