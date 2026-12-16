@@ -29,6 +29,8 @@ const deckStatus = ref("draft");
 const decks = ref([]);
 const user = ref(null);
 const activeDeckId = ref("");
+const loadingDeckId = ref("");
+const isLoadingSavedDeck = ref(false);
 const isSearching = ref(false);
 const isSaving = ref(false);
 const isAuthenticating = ref(false);
@@ -159,6 +161,7 @@ async function search() {
 }
 
 function addCard(card) {
+  if (isLoadingSavedDeck.value) return;
   const existing = cards.value.find((item) => item.scryfallId === card.id);
   if (existing) {
     if (existing.quantity < 99) existing.quantity += 1;
@@ -230,6 +233,7 @@ function changeQuantity(card, amount) {
 }
 
 function newDeck() {
+  if (isLoadingSavedDeck.value) return;
   activeDeckId.value = "";
   deckName.value = "Untitled deck";
   deckStatus.value = "draft";
@@ -326,8 +330,15 @@ async function importDeck() {
 
 async function selectDeck(event) {
   const id = event.target.value;
-  if (!id) return;
+  if (!id || isLoadingSavedDeck.value) return;
+  loadingDeckId.value = id;
+  isLoadingSavedDeck.value = true;
+  activeDeckId.value = "";
+  deckName.value = "Untitled deck";
+  deckStatus.value = "draft";
+  cards.value = [];
   error.value = "";
+  notice.value = "";
   try {
     const deck = await getDeck(id);
     activeDeckId.value = deck._id;
@@ -337,6 +348,9 @@ async function selectDeck(event) {
     notice.value = `Loaded "${deck.name}".`;
   } catch (caught) {
     error.value = caught.message;
+  } finally {
+    isLoadingSavedDeck.value = false;
+    loadingDeckId.value = "";
   }
 }
 
@@ -522,36 +536,36 @@ async function copyDeckToCollection(deckId) {
                 <span>{{ card.type_line }}</span>
                 <small>{{ card.mana_cost || "No mana cost" }}</small>
               </div>
-              <button class="add-button" type="button" :aria-label="`Add ${card.name} to deck`" @click="addCard(card)">+</button>
+              <button class="add-button" type="button" :aria-label="`Add ${card.name} to deck`" :disabled="isLoadingSavedDeck" @click="addCard(card)">+</button>
             </li>
           </ul>
         </section>
 
-        <section class="panel deck-panel" aria-labelledby="deck-title">
+        <section class="panel deck-panel" aria-labelledby="deck-title" :aria-busy="isLoadingSavedDeck">
           <div class="panel-heading">
             <div class="section-number">02</div>
             <div>
               <h2 id="deck-title">Your deck</h2>
               <p>Make a list and save your build</p>
             </div>
-            <button class="text-button import-trigger" type="button" @click="openImport">Import</button>
-            <button class="text-button new-deck-button" type="button" @click="newDeck">+ New deck</button>
+            <button class="text-button import-trigger" type="button" :disabled="isLoadingSavedDeck" @click="openImport">Import</button>
+            <button class="text-button new-deck-button" type="button" :disabled="isLoadingSavedDeck" @click="newDeck">+ New deck</button>
           </div>
 
           <div class="saved-decks">
             <label for="saved-deck">SAVED DECKS</label>
-            <select id="saved-deck" :value="activeDeckId" :disabled="!user" @change="selectDeck">
+            <select id="saved-deck" :value="isLoadingSavedDeck ? loadingDeckId : activeDeckId" :disabled="!user || isLoadingSavedDeck" @change="selectDeck">
               <option value="">{{ user ? "Choose a deck to load…" : "Sign in to load saved decks…" }}</option>
-              <option v-for="deck in decks" :key="deck._id" :value="deck._id">{{ deck.name }}</option>
+              <option v-for="deck in decks" :key="deck._id" :value="deck._id">{{ deck.name }} ({{ deck.status || "draft" }})</option>
             </select>
           </div>
 
           <label class="sr-only" for="deck-name">Deck name</label>
-          <input id="deck-name" v-model="deckName" class="deck-name-input" maxlength="80" placeholder="Name your deck" />
+          <input id="deck-name" v-model="deckName" class="deck-name-input" :disabled="isLoadingSavedDeck" maxlength="80" placeholder="Name your deck" />
 
           <div class="deck-visibility">
             <label for="deck-status">VISIBILITY</label>
-            <select id="deck-status" v-model="deckStatus">
+            <select id="deck-status" v-model="deckStatus" :disabled="isLoadingSavedDeck">
               <option value="draft">Draft · only by link</option>
               <option value="private">Private · only by link</option>
               <option value="public">Public · searchable</option>
@@ -564,7 +578,12 @@ async function copyDeckToCollection(deckId) {
             <div><strong>{{ uniqueCards }}</strong><span>UNIQUE</span></div>
           </div>
 
-          <div v-if="!cards.length" class="deck-empty">
+          <div v-if="isLoadingSavedDeck" class="deck-empty deck-loading" role="status" aria-live="polite">
+            <span class="loader" aria-hidden="true"></span>
+            <strong>Loading saved deck…</strong>
+            <p>Your previous deck has been cleared.</p>
+          </div>
+          <div v-else-if="!cards.length" class="deck-empty">
             <div class="empty-card-icon" aria-hidden="true"><span>+</span></div>
             <strong>Your list starts here</strong>
             <p>Add cards from search to begin building your deck.</p>
@@ -609,10 +628,10 @@ async function copyDeckToCollection(deckId) {
           </ul>
 
           <div class="deck-footer">
-            <button class="playtest-button" type="button" @click="startPlaytest">
+            <button class="playtest-button" type="button" :disabled="isLoadingSavedDeck" @click="startPlaytest">
               {{ cards.length ? "Playtest deck" : "Open playtest" }}
             </button>
-            <button class="save-button" type="button" :disabled="isSaving" @click="saveCurrentDeck">
+            <button class="save-button" type="button" :disabled="isSaving || isLoadingSavedDeck" @click="saveCurrentDeck">
               <span aria-hidden="true">↥</span> {{ isSaving ? "Saving…" : "Save deck" }}
             </button>
             <button v-if="activeDeckId" class="playtest-button share-deck-button" type="button" @click="copyShareLink">
