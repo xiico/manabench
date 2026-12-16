@@ -6,6 +6,11 @@ const deckCardSchema = new mongoose.Schema(
     name: { type: String, required: true, maxlength: 120 },
     imageUrl: { type: String, default: "" },
     typeLine: { type: String, default: "", maxlength: 160 },
+    manaCost: { type: String, default: "", maxlength: 120 },
+    manaValue: { type: Number, default: null, min: 0 },
+    colors: { type: [String], default: [] },
+    colorIdentity: { type: [String], default: [] },
+    metadataSource: { type: String, default: "" },
     oracleText: { type: String, default: "" },
     faces: {
       type: [
@@ -31,6 +36,7 @@ const deckSchema = new mongoose.Schema(
   {
     ownerId: { type: String, required: true, maxlength: 64, index: true },
     name: { type: String, required: true, trim: true, maxlength: 80 },
+    status: { type: String, enum: ["public", "private", "draft"], default: "draft", index: true },
     cards: { type: [deckCardSchema], default: [] }
   },
   { timestamps: true }

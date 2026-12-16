@@ -2,6 +2,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const Deck = require("../models/Deck");
 const User = require("../models/User");
+const { normalizeScryfallCard } = require("../scryfallCard");
 
 const router = express.Router();
 
@@ -22,6 +23,7 @@ router.post("/", async (req, res, next) => {
     const deck = await Deck.create({
       ownerId: req.userId,
       name: req.body.name,
+      status: req.body.status,
       cards: req.body.cards
     });
     return res.status(201).json(deck);
@@ -32,7 +34,10 @@ router.post("/", async (req, res, next) => {
 
 router.get("/search", async (req, res, next) => {
   try {
-    const query = req.query.name ? { name: { $regex: req.query.name, $options: "i" } } : {};
+    const query = {
+      status: "public",
+      ...(req.query.name ? { name: { $regex: req.query.name, $options: "i" } } : {})
+    };
     const decks = await Deck.find(query)
       .select("_id name ownerId updatedAt")
       .sort({ updatedAt: -1 })
@@ -71,10 +76,58 @@ router.post("/:id/copy", async (req, res, next) => {
     const copiedDeck = await Deck.create({
       ownerId: req.userId,
       name: `${originalDeck.name} (copy)`,
+      status: "draft",
       cards: originalDeck.cards
     });
 
     return res.status(201).json(copiedDeck);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/:id/cards/:scryfallId/refresh", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: "Deck not found." });
+    }
+    const deck = await Deck.findOne({ _id: req.params.id, ownerId: req.userId });
+    if (!deck) return res.status(404).json({ error: "Deck not found." });
+
+    const card = deck.cards.find(item => item.scryfallId === req.params.scryfallId);
+    if (!card) return res.status(404).json({ error: "Card not found in this deck." });
+
+    let response;
+    let payload;
+    try {
+      response = await fetch(`https://api.scryfall.com/cards/${encodeURIComponent(card.scryfallId)}`, {
+        headers: { Accept: "application/json", "User-Agent": "ManaBench/1.0" },
+        signal: AbortSignal.timeout(10000)
+      });
+      payload = await response.json();
+    } catch {
+      return res.status(502).json({ error: "Scryfall is temporarily unavailable. Try again shortly." });
+    }
+
+    if (!response.ok) {
+      return res.status(response.status === 404 ? 404 : response.status === 429 ? 429 : 502).json({
+        error: payload.details || "Scryfall is temporarily unavailable."
+      });
+    }
+
+    const refreshed = normalizeScryfallCard(payload);
+    card.name = refreshed.name;
+    card.imageUrl = refreshed.imageUrl || card.imageUrl;
+    card.typeLine = refreshed.type_line;
+    card.manaCost = refreshed.mana_cost;
+    card.manaValue = refreshed.mana_value;
+    card.colors = refreshed.colors;
+    card.colorIdentity = refreshed.color_identity;
+    card.oracleText = refreshed.oracleText;
+    card.faces = refreshed.faces;
+    card.metadataSource = "scryfall";
+    await deck.save();
+    return res.json(card);
   } catch (error) {
     return next(error);
   }
@@ -94,7 +147,7 @@ router.put("/:id", async (req, res, next) => {
   try {
     const deck = await Deck.findOneAndUpdate(
       { _id: req.params.id, ownerId: req.userId },
-      { name: req.body.name, cards: req.body.cards },
+      { name: req.body.name, status: req.body.status, cards: req.body.cards },
       { new: true, runValidators: true }
     );
     if (!deck) return res.status(404).json({ error: "Deck not found." });

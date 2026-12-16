@@ -23,4 +23,20 @@ function requireAuth(req, res, next) {
   }
 }
 
-module.exports = { requireAuth, jwtSecret };
+function optionalAuth(req, _res, next) {
+  const authorization = req.get("Authorization") || "";
+  const match = authorization.match(/^Bearer (.+)$/i);
+  if (!match) return next();
+
+  try {
+    const payload = jwt.verify(match[1], jwtSecret);
+    if (typeof payload === "object" && typeof payload.sub === "string") {
+      req.userId = payload.sub;
+    }
+  } catch {
+    // Public deck views remain available when an optional session has expired.
+  }
+  return next();
+}
+
+module.exports = { requireAuth, optionalAuth, jwtSecret };

@@ -15,11 +15,16 @@ import {
   setSessionToken
 } from "./api";
 import PlaytestBoard from "./PlaytestBoard.vue";
+import SharedDeckPage from "./SharedDeckPage.vue";
+import { copyText } from "./clipboard";
+
+const sharedDeckId = window.location.pathname.match(/^\/decks\/([^/]+)\/?$/i)?.[1] || "";
 
 const query = ref("");
 const results = ref([]);
 const cards = ref([]);
 const deckName = ref("Untitled deck");
+const deckStatus = ref("draft");
 const decks = ref([]);
 const user = ref(null);
 const activeDeckId = ref("");
@@ -47,8 +52,11 @@ const isLoadingDeckPreview = ref(false);
 
 const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
 const uniqueCards = computed(() => cards.value.length);
+const shareUrl = computed(() => `${window.location.origin}/decks/${activeDeckId.value}`);
 
-onMounted(restoreSession);
+onMounted(() => {
+  if (!sharedDeckId) restoreSession();
+});
 
 async function restoreSession() {
   if (!localStorage.getItem("manabench-session-token")) return;
@@ -115,6 +123,7 @@ function logout() {
   decks.value = [];
   activeDeckId.value = "";
   deckName.value = "Untitled deck";
+  deckStatus.value = "draft";
   cards.value = [];
   notice.value = "You are signed out.";
 }
@@ -151,6 +160,11 @@ function addCard(card) {
     if (existing.quantity < 99) existing.quantity += 1;
     existing.oracleText = card.oracleText || existing.oracleText || "";
     existing.faces = card.faces || existing.faces || [];
+    existing.manaCost = card.mana_cost ?? existing.manaCost ?? "";
+    existing.manaValue = card.mana_value ?? existing.manaValue ?? null;
+    existing.colors = card.colors || existing.colors || [];
+    existing.colorIdentity = card.color_identity || existing.colorIdentity || [];
+    existing.metadataSource = "scryfall";
     return;
   }
   cards.value.push({
@@ -158,6 +172,11 @@ function addCard(card) {
     name: card.name,
     imageUrl: card.imageUrl || "",
     typeLine: card.type_line || "",
+    manaCost: card.mana_cost || "",
+    manaValue: card.mana_value ?? null,
+    colors: card.colors || [],
+    colorIdentity: card.color_identity || [],
+    metadataSource: "scryfall",
     oracleText: card.oracleText || "",
     faces: card.faces || [],
     faceIndex: 0,
@@ -183,6 +202,16 @@ function closeCardPreview() {
   previewDialog.value?.close();
 }
 
+async function copyShareLink() {
+  try {
+    await copyText(shareUrl.value);
+    notice.value = "Share link copied.";
+    error.value = "";
+  } catch {
+    error.value = "Could not copy the share link. Open the share page to copy its address manually.";
+  }
+}
+
 function changeQuantity(card, amount) {
   card.quantity += amount;
   if (card.quantity <= 0) {
@@ -195,6 +224,7 @@ function changeQuantity(card, amount) {
 function newDeck() {
   activeDeckId.value = "";
   deckName.value = "Untitled deck";
+  deckStatus.value = "draft";
   cards.value = [];
   notice.value = "New deck started.";
   error.value = "";
@@ -208,6 +238,7 @@ async function selectDeck(event) {
     const deck = await getDeck(id);
     activeDeckId.value = deck._id;
     deckName.value = deck.name;
+    deckStatus.value = deck.status || "draft";
     cards.value = deck.cards;
     notice.value = `Loaded "${deck.name}".`;
   } catch (caught) {
@@ -232,9 +263,11 @@ async function saveCurrentDeck() {
     const deck = await saveDeck({
       ...(activeDeckId.value ? { _id: activeDeckId.value } : {}),
       name: deckName.value.trim(),
+      status: deckStatus.value,
       cards: cards.value
     });
     activeDeckId.value = deck._id;
+    deckStatus.value = deck.status || deckStatus.value;
     notice.value = "Deck saved.";
     await loadDecks();
   } catch (caught) {
@@ -304,8 +337,9 @@ async function copyDeckToCollection(deckId) {
 </script>
 
 <template>
+  <SharedDeckPage v-if="sharedDeckId" :deck-id="sharedDeckId" />
   <PlaytestBoard
-    v-if="playtestDeck"
+    v-else-if="playtestDeck"
     :deck="playtestDeck"
     :local-decks="decks"
     :local-player="user"
@@ -420,6 +454,15 @@ async function copyDeckToCollection(deckId) {
           <label class="sr-only" for="deck-name">Deck name</label>
           <input id="deck-name" v-model="deckName" class="deck-name-input" maxlength="80" placeholder="Name your deck" />
 
+          <div class="deck-visibility">
+            <label for="deck-status">VISIBILITY</label>
+            <select id="deck-status" v-model="deckStatus">
+              <option value="draft">Draft · only by link</option>
+              <option value="private">Private · only by link</option>
+              <option value="public">Public · searchable</option>
+            </select>
+          </div>
+
           <div class="deck-stats">
             <div><strong>{{ totalCards }}</strong><span>CARDS</span></div>
             <span class="stats-divider"></span>
@@ -477,6 +520,10 @@ async function copyDeckToCollection(deckId) {
             <button class="save-button" type="button" :disabled="isSaving" @click="saveCurrentDeck">
               <span aria-hidden="true">↥</span> {{ isSaving ? "Saving…" : "Save deck" }}
             </button>
+            <button v-if="activeDeckId" class="playtest-button share-deck-button" type="button" @click="copyShareLink">
+              Copy share link
+            </button>
+            <a v-if="activeDeckId" class="share-page-link" :href="shareUrl" target="_blank" rel="noreferrer">Open share page ↗</a>
             <p>{{ user ? `Signed in as ${user.username}` : "Sign in to save decks to your account" }}</p>
           </div>
         </section>

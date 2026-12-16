@@ -77,6 +77,17 @@ export function getDeck(id) {
   return request(`/api/decks/${id}`);
 }
 
+export function getSharedDeck(id) {
+  return request(`/api/shared/decks/${encodeURIComponent(id)}`);
+}
+
+export function refreshCardFromScryfall(deckId, scryfallId) {
+  return request(`/api/decks/${encodeURIComponent(deckId)}/cards/${encodeURIComponent(scryfallId)}/refresh`, {
+    method: "POST",
+    body: JSON.stringify({})
+  });
+}
+
 export function saveDeck(deck) {
   const method = deck._id ? "PUT" : "POST";
   const path = deck._id ? `/api/decks/${deck._id}` : "/api/decks";
