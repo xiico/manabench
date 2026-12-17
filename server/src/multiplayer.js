@@ -13,6 +13,8 @@ const priorityWindowMs = 5000;
 const maxGameHistoryEntries = 101;
 const playableZones = new Set(["hand", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
 const cardAttributeZones = new Set(["battlefield", "combat"]);
+const faceDownZones = new Set(["hand", "battlefield", "combat", "exile"]);
+const concealedZones = new Set(["hand", "exile"]);
 const flowSteps = [
   { phase: "Beginning", step: "Untap step", hasPriority: false },
   { phase: "Beginning", step: "Upkeep", hasPriority: true },
@@ -378,8 +380,10 @@ function resetCardForZoneChange(card) {
 
 function moveGameCardToZone(card, zone) {
   const inPlayZone = (value) => ["battlefield", "combat"].includes(value);
+  const preserveFaceDown = card.faceDown && concealedZones.has(card.zone) && concealedZones.has(zone);
   if (card.zone !== zone && !(inPlayZone(card.zone) && inPlayZone(zone))) {
     resetCardForZoneChange(card);
+    if (preserveFaceDown) card.faceDown = true;
     card.position = null;
   }
   card.zone = zone;
@@ -707,7 +711,12 @@ function applyAction(room, userId, action) {
     case "face-down": {
       const card = findCard(game, action.gameId);
       if (!card || card.ownerId !== userId) throw new Error("This card is not yours.");
-      if (!cardAttributeZones.has(card.zone)) throw new Error("Card attributes can only be changed in play areas.");
+      if (action.type === "tap" && !cardAttributeZones.has(card.zone)) {
+        throw new Error("Card attributes can only be changed in play areas.");
+      }
+      if (action.type === "face-down" && !faceDownZones.has(card.zone)) {
+        throw new Error("Face-down state can only be changed in hand, play areas, or exile.");
+      }
       const value = action.type === "tap" ? action.tapped : action.faceDown;
       if (typeof value !== "boolean") throw new Error("Invalid card state.");
       if (action.type === "tap") card.tapped = value;

@@ -85,6 +85,14 @@ function isPlayArea(zone) {
   return ["battlefield", "combat"].includes(zone?.replace(/^opponent-/, ""));
 }
 
+function isFaceDownZone(zone) {
+  return ["hand", "battlefield", "combat", "exile"].includes(zone?.replace(/^opponent-/, ""));
+}
+
+function isConcealedZone(zone) {
+  return ["hand", "exile"].includes(zone?.replace(/^opponent-/, ""));
+}
+
 function isCombatZone(zone) {
   return ["combat", "opponent-combat"].includes(zone);
 }
@@ -98,8 +106,10 @@ function resetCardForZoneChange(card) {
 
 function moveLocalCardToZone(card, zone, previousZone = card.zone || "library") {
   const samePlayArea = isPlayArea(previousZone) && isPlayArea(zone);
+  const preserveFaceDown = card.faceDown && isConcealedZone(previousZone) && isConcealedZone(zone);
   if (previousZone !== zone && !samePlayArea) {
     resetCardForZoneChange(card);
+    if (preserveFaceDown) card.faceDown = true;
     card.position = null;
   }
   if (zone === "library") delete card.zone;
@@ -199,7 +209,7 @@ function captureLocalGameState() {
         zone: card.zone || null,
         tapped: inPlayArea && card.tapped,
         counters: inPlayArea ? card.counters : [],
-        faceDown: inPlayArea && card.faceDown,
+        faceDown: card.faceDown,
         faceIndex: inPlayArea ? card.faceIndex : 0,
         groupId: card.groupId,
         groupOrder: card.groupOrder,
@@ -1533,6 +1543,20 @@ function inspectCard(card) {
   pinnedCardId.value = card.gameId;
 }
 
+function canTapCard(card) {
+  return isPlayArea(card.zone) && canUseLiveGameActions.value && (!isLiveGame.value || card.owner === "local");
+}
+
+function handleCardClick(card) {
+  if (!canTapCard(card)) {
+    inspectCard(card);
+    return;
+  }
+  toggleTapped(card);
+  pinnedCardId.value = null;
+  focusedCard.value = card;
+}
+
 function closePreview() {
   focusedCard.value = null;
   pinnedCardId.value = null;
@@ -1585,7 +1609,7 @@ function toggleTapped(card) {
 }
 
 function toggleFaceDown(card) {
-  if (!isPlayArea(card.zone)) return;
+  if (!isFaceDownZone(card.zone)) return;
   if (isLiveGame.value) {
     if (card.owner === "local") submitLiveAction({ type: "face-down", gameId: card.gameId, faceDown: !card.faceDown });
     return;
@@ -1861,8 +1885,8 @@ function changeFormat(nextFormat) {
                     class="game-card-face"
                     :class="{ 'is-face-down': card.faceDown }"
                     type="button"
-                    :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${card.isToken ? 'token ' : ''}${displayedFace(card).name || card.name}`"
-                    @click="inspectCard(card)"
+                    :aria-label="canTapCard(card) ? (card.tapped ? 'Untap card' : 'Tap card') : (card.faceDown ? 'Inspect face-down card' : `Inspect ${card.isToken ? 'token ' : ''}${displayedFace(card).name || card.name}`)"
+                    @click="handleCardClick(card)"
                   >
                     <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
                     <template v-else>
@@ -1876,7 +1900,7 @@ function changeFormat(nextFormat) {
                     <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
                   </span>
                   <button
-                    v-if="isPlayArea(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
+                    v-if="isFaceDownZone(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                     class="face-down-toggle"
                     type="button"
                     :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
@@ -1892,7 +1916,7 @@ function changeFormat(nextFormat) {
                       {{ card.tapped ? "Untap" : "Tap" }}
                     </button>
                     <button
-                      v-if="isPlayArea(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
+                      v-if="isFaceDownZone(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
                       class="tap-button"
                       type="button"
                       :disabled="!canUseLiveGameActions"
@@ -2056,8 +2080,8 @@ function changeFormat(nextFormat) {
                   class="game-card-face"
                   :class="{ 'is-face-down': card.faceDown }"
                   type="button"
-                  :aria-label="card.faceDown ? 'Inspect face-down card' : `Inspect ${card.isToken ? 'token ' : ''}${displayedFace(card).name || card.name}`"
-                  @click="inspectCard(card)"
+                  :aria-label="canTapCard(card) ? (card.tapped ? 'Untap card' : 'Tap card') : (card.faceDown ? 'Inspect face-down card' : `Inspect ${card.isToken ? 'token ' : ''}${displayedFace(card).name || card.name}`)"
+                  @click="handleCardClick(card)"
                 >
                   <span v-if="card.faceDown" class="face-down-card-back" aria-hidden="true">✳</span>
                   <template v-else>
@@ -2071,7 +2095,7 @@ function changeFormat(nextFormat) {
                   <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
                 </span>
                 <button
-                  v-if="isPlayArea(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
+                  v-if="isFaceDownZone(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                   class="face-down-toggle"
                   type="button"
                   :aria-label="card.faceDown ? 'Turn face up' : 'Turn face down'"
@@ -2087,7 +2111,7 @@ function changeFormat(nextFormat) {
                     {{ card.tapped ? "Untap" : "Tap" }}
                   </button>
                   <button
-                    v-if="isPlayArea(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
+                    v-if="isFaceDownZone(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
                     class="tap-button"
                     type="button"
                     :disabled="!canUseLiveGameActions"

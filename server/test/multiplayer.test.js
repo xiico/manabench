@@ -173,6 +173,25 @@ test("zone changes reset card attributes while moving between play areas preserv
   assert.deepEqual(card.counters, []);
 });
 
+test("face-down cards can be set in hand and stay face-down when moved to exile", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const card = room.game.cards.find((item) => item.ownerId === "alpha" && item.zone === "hand");
+
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "tap", gameId: card.gameId, tapped: true }),
+    /only be changed in play areas/
+  );
+  applyAction(room, "alpha", { type: "face-down", gameId: card.gameId, faceDown: true });
+  applyAction(room, "alpha", { type: "move", gameId: card.gameId, zone: "exile" });
+
+  assert.equal(card.zone, "exile");
+  assert.equal(card.faceDown, true);
+  applyAction(room, "alpha", { type: "face-down", gameId: card.gameId, faceDown: false });
+  assert.equal(card.faceDown, false);
+});
+
 test("remote rewind requests freeze actions and require opponent confirmation", () => {
   const room = createRoom();
   startGame(room);
