@@ -575,7 +575,7 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
   assert.equal(secondAttacker.damageAssignment, null);
 });
 
-test("P/T counters set base power for live combat damage", () => {
+test("Power and Toughness counters replace base stats in live combat", () => {
   const room = createRoom();
   startReadyGame(room);
   const activePlayerId = room.game.flow.activePlayerId;
@@ -584,11 +584,11 @@ test("P/T counters set base power for live combat damage", () => {
   creature.zone = "combat";
   creature.controllerId = activePlayerId;
   creature.typeLine = "Creature";
-  creature.power = "0";
-  creature.toughness = "0";
+  creature.power = "8";
+  creature.toughness = "9";
 
   for (let count = 0; count < 4; count += 1) {
-    applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "P/T", amount: 1 });
+    applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "Power", amount: 1 });
   }
   applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "+1/+1", amount: 1 });
   applyAction(room, activePlayerId, {
@@ -603,11 +603,23 @@ test("P/T counters set base power for live combat damage", () => {
     blockers: []
   });
 
-  assert.equal(creature.counters.find((counter) => counter.name === "P/T").count, 4);
+  assert.equal(creature.counters.find((counter) => counter.name === "Power").count, 4);
   assert.throws(() => applyAction(room, activePlayerId, {
     type: "combat-damage",
     gameId: creature.gameId,
     targetAmount: 6,
+    blockers: []
+  }), /exceed the creature's current power/);
+
+  for (let count = 0; count < 4; count += 1) {
+    applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "Power", amount: -1 });
+  }
+  applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "+1/+1", amount: -1 });
+  applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "Toughness", amount: 1 });
+  assert.throws(() => applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: creature.gameId,
+    targetAmount: 1,
     blockers: []
   }), /exceed the creature's current power/);
 });

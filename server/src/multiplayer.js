@@ -15,7 +15,7 @@ const playableZones = new Set(["hand", "battlefield", "combat", "graveyard", "ex
 const cardAttributeZones = new Set(["battlefield", "combat"]);
 const faceDownZones = new Set(["hand", "battlefield", "combat", "exile"]);
 const concealedZones = new Set(["hand", "exile"]);
-const cardCounterTypes = new Set(["P/T", "+1/+1", "-1/-1", "Loyalty", "Lore", "Stun", "Charge"]);
+const cardCounterTypes = new Set(["Power", "Toughness", "+1/+1", "-1/-1", "Loyalty", "Lore", "Stun", "Charge"]);
 const counterKinds = new Set(["standard", "keyword", "custom"]);
 const flowSteps = [
   { phase: "Beginning", step: "Untap step", hasPriority: false },
@@ -347,15 +347,17 @@ function findCard(game, gameId) {
 }
 
 function currentPower(card) {
-  const ptCounter = (card.counters || []).find((counter) =>
-    counter.name === "P/T" && (counter.kind || "standard") === "standard"
+  const standardCounters = (card.counters || []).filter((counter) =>
+    (counter.kind || "standard") === "standard"
   );
-  const printedPower = ptCounter ? ptCounter.count : card.power;
+  const powerCounter = standardCounters.find((counter) => counter.name === "Power");
+  const toughnessCounter = standardCounters.find((counter) => counter.name === "Toughness");
+  const printedPower = powerCounter ? powerCounter.count : toughnessCounter ? 0 : card.power;
   if (printedPower === null || printedPower === undefined || !/^-?\d+$/.test(String(printedPower))) {
     return null;
   }
   const powerModifier = (card.counters || []).reduce((total, counter) => {
-    if (counter.kind === "keyword" || counter.name === "P/T") return total;
+    if (counter.kind === "keyword" || counter.name === "Power" || counter.name === "Toughness") return total;
     const match = /^([+-]?\d+)\/([+-]?\d+)$/.exec(counter.name || "");
     return match ? total + Number(match[1]) * counter.count : total;
   }, 0);

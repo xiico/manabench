@@ -66,7 +66,8 @@ const zoneDefinitions = [
 let nextCardId = 0;
 let nextCardGroupId = 0;
 const cardCounterTypes = [
-  { value: "P/T", label: "P/T counters" },
+  { value: "Power", label: "Power counters" },
+  { value: "Toughness", label: "Toughness counters" },
   { value: "+1/+1", label: "+1/+1" },
   { value: "-1/-1", label: "-1/-1" },
   { value: "Loyalty", label: "Loyalty counters" },
@@ -1279,15 +1280,19 @@ function displayedFace(card) {
 }
 
 function adjustedStat(card, stat) {
-  const ptCounter = (card.counters || []).find((counter) =>
-    counter.name === "P/T" && (counter.kind || "standard") === "standard"
+  const baseCounterName = stat === "power" ? "Power" : "Toughness";
+  const otherCounterName = stat === "power" ? "Toughness" : "Power";
+  const standardCounters = (card.counters || []).filter((counter) =>
+    (counter.kind || "standard") === "standard"
   );
-  const value = ptCounter ? ptCounter.count : displayedFace(card)[stat];
+  const baseCounter = standardCounters.find((counter) => counter.name === baseCounterName);
+  const otherCounter = standardCounters.find((counter) => counter.name === otherCounterName);
+  const value = baseCounter ? baseCounter.count : otherCounter ? 0 : displayedFace(card)[stat];
   const textValue = value === null || value === undefined ? "" : String(value);
   if (!/^-?\d+$/.test(textValue)) return value ?? null;
   const statIndex = stat === "power" ? 1 : 2;
   const counterModifier = (card.counters || []).reduce((total, counter) => {
-    if (counter.kind === "keyword" || counter.name === "P/T") return total;
+    if (counter.kind === "keyword" || counter.name === "Power" || counter.name === "Toughness") return total;
     const match = /^([+-]?\d+)\/([+-]?\d+)$/.exec(counter.name || "");
     return match ? total + Number(match[statIndex]) * counter.count : total;
   }, 0);
@@ -1316,6 +1321,21 @@ function currentStats(card) {
       : "";
   }
   return `${power}/${toughness}`;
+}
+
+function isPowerToughnessCounter(counter) {
+  return (counter.kind || "standard") === "standard" &&
+    ["Power", "Toughness"].includes(counter.name);
+}
+
+function displayedCounters(card) {
+  return card.counters.filter((counter) =>
+    counter.name.toLowerCase() !== "loyalty" && !isPowerToughnessCounter(counter)
+  );
+}
+
+function hasPowerToughnessCounters(card) {
+  return card.counters.some(isPowerToughnessCounter);
 }
 
 function loyaltyCounterCount(card) {
@@ -2352,14 +2372,14 @@ function changeFormat(nextFormat) {
                       <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                     </template>
                   </button>
-                  <span v-if="isPlayArea(card.zone) && card.counters.some((counter) => counter.name.toLowerCase() !== 'loyalty') && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                    <span v-for="counter in card.counters.filter((item) => item.name.toLowerCase() !== 'loyalty')" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                  <span v-if="isPlayArea(card.zone) && displayedCounters(card).length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                    <span v-for="counter in displayedCounters(card)" :key="`${counter.kind || 'standard'}-${counter.name}`">
                       {{ counter.name }}<template v-if="counter.kind !== 'keyword'"> · {{ counter.count }}</template>
                     </span>
                   </span>
                   <div v-if="isPlayArea(card.zone) && !card.faceDown && (currentStats(card) || loyaltyCounterCount(card)) && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="game-card-stats">
                     <span v-if="loyaltyCounterCount(card)" class="loyalty-count" :aria-label="`${loyaltyCounterCount(card)} loyalty counters`">{{ loyaltyCounterCount(card) }}</span>
-                    <span v-if="currentStats(card)" class="power-toughness">{{ currentStats(card) }}</span>
+                    <span v-if="currentStats(card)" class="power-toughness" :class="{ 'power-toughness-overridden': hasPowerToughnessCounters(card) }">{{ currentStats(card) }}</span>
                   </div>
                   <span v-if="!card.faceDown && card.markedDamage" class="damage-chip">{{ card.markedDamage }} damage</span>
                   <span v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip">{{ combatRoleLabel(card) }}</span>
@@ -2613,14 +2633,14 @@ function changeFormat(nextFormat) {
                     <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                   </template>
                 </button>
-                <span v-if="isPlayArea(card.zone) && card.counters.some((counter) => counter.name.toLowerCase() !== 'loyalty') && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                  <span v-for="counter in card.counters.filter((item) => item.name.toLowerCase() !== 'loyalty')" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                <span v-if="isPlayArea(card.zone) && displayedCounters(card).length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                  <span v-for="counter in displayedCounters(card)" :key="`${counter.kind || 'standard'}-${counter.name}`">
                     {{ counter.name }}<template v-if="counter.kind !== 'keyword'"> · {{ counter.count }}</template>
                   </span>
                 </span>
                 <div v-if="isPlayArea(card.zone) && !card.faceDown && (currentStats(card) || loyaltyCounterCount(card)) && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="game-card-stats">
                   <span v-if="loyaltyCounterCount(card)" class="loyalty-count" :aria-label="`${loyaltyCounterCount(card)} loyalty counters`">{{ loyaltyCounterCount(card) }}</span>
-                  <span v-if="currentStats(card)" class="power-toughness">{{ currentStats(card) }}</span>
+                  <span v-if="currentStats(card)" class="power-toughness" :class="{ 'power-toughness-overridden': hasPowerToughnessCounters(card) }">{{ currentStats(card) }}</span>
                 </div>
                 <span v-if="!card.faceDown && card.markedDamage" class="damage-chip">{{ card.markedDamage }} damage</span>
                 <span v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip">{{ combatRoleLabel(card) }}</span>
