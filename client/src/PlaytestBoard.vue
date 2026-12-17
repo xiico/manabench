@@ -2105,87 +2105,84 @@ function changeFormat(nextFormat) {
         <strong>{{ localDeck?.name || "No local deck loaded" }}</strong>
       </div>
     </div>
-    <div v-if="isLiveGame && liveDisplayFlow" class="turn-flow" role="group" aria-label="Game turn flow">
-      <div class="turn-flow-status" aria-live="polite">
-        <span>{{ liveDisplayFlow.started ? `TURN ${liveDisplayFlow.turnNumber} · ${liveDisplayFlowPlayer?.username || "Player"}` : "MULLIGAN" }}</span>
-        <div class="turn-flow-status-message">
-          <strong>
-            {{ !liveDisplayFlow.started
-              ? liveDisplayOwnPlayer?.openingHandKept
-                ? "Waiting for your opponent to keep their hand"
-                : "Draw and keep your opening hand"
-              : liveDisplayFlow.hasPriority
-                ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayPriorityPlayer?.isSelf
-                  ? `Your priority${liveDisplayFlow.priorityDeadlineAt ? ` · Auto-pass in ${prioritySecondsRemaining}s` : ""}`
-                  : `${liveDisplayPriorityPlayer?.username || "Opponent"} has priority${liveDisplayFlow.priorityDeadlineAt
-                    ? ` · Auto-pass in ${prioritySecondsRemaining}s`
-                    : " · Priority held"}`}`
-                : `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayFlowPlayer?.isSelf
-                  ? "Your turn"
-                  : `Waiting for ${liveDisplayFlowPlayer?.username || "opponent"} to advance`}` }}
-          </strong>
-          <span
+    <div class="playtest-header-actions">
+      <div v-if="isLiveGame && liveDisplayFlow" class="turn-flow" role="group" aria-label="Game turn flow">
+        <div class="turn-flow-status" aria-live="polite">
+          <span>{{ liveDisplayFlow.started ? `TURN ${liveDisplayFlow.turnNumber} · ${liveDisplayFlowPlayer?.username || "Player"}` : "MULLIGAN" }}</span>
+          <div class="turn-flow-status-message">
+            <strong>
+              {{ !liveDisplayFlow.started
+                ? liveDisplayOwnPlayer?.openingHandKept
+                  ? "Waiting for your opponent to keep their hand"
+                  : "Draw and keep your opening hand"
+                : liveDisplayFlow.hasPriority
+                  ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayPriorityPlayer?.isSelf
+                    ? `Your priority${liveDisplayFlow.priorityDeadlineAt ? ` · Auto-pass in ${prioritySecondsRemaining}s` : ""}`
+                    : `${liveDisplayPriorityPlayer?.username || "Opponent"} has priority${liveDisplayFlow.priorityDeadlineAt
+                      ? ` · Auto-pass in ${prioritySecondsRemaining}s`
+                      : " · Priority held"}`}`
+                  : `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayFlowPlayer?.isSelf
+                    ? "Your turn"
+                    : `Waiting for ${liveDisplayFlowPlayer?.username || "opponent"} to advance`}` }}
+            </strong>
+            <span
+              v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
+              class="priority-timer"
+              :style="{ '--priority-progress': priorityTimeProgress }"
+              role="img"
+              :aria-label="`Priority window: ${prioritySecondsRemaining} seconds remaining`"
+            ></span>
+          </div>
+        </div>
+        <div class="turn-flow-actions">
+          <button
+            v-if="liveGameFlow.started && liveGameFlow.hasPriority"
+            type="button"
+            :disabled="!canPassLivePriority || isLiveFlowBusy || isUndoPending"
+            @click="submitLiveFlowAction('flow-pass-priority')"
+          >
+            Pass priority
+          </button>
+          <button
+            v-else-if="liveGameFlow.started && liveGameFlow.canAdvance"
+            type="button"
+            :disabled="!canControlLiveFlow || isLiveFlowBusy || isUndoPending"
+            @click="submitLiveFlowAction('flow-advance')"
+          >
+            Next step
+          </button>
+          <button
             v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
-            class="priority-timer"
-            :style="{ '--priority-progress': priorityTimeProgress }"
-            role="img"
-            :aria-label="`Priority window: ${prioritySecondsRemaining} seconds remaining`"
-          ></span>
+            type="button"
+            :disabled="isLiveFlowBusy || isUndoPending"
+            @click="submitLiveFlowAction('flow-hold-priority')"
+          >
+            Hold priority
+          </button>
+          <button
+            type="button"
+            :disabled="!canEndLiveTurn || isLiveFlowBusy || isUndoPending"
+            @click="submitLiveFlowAction('flow-end-turn')"
+          >
+            End turn
+          </button>
         </div>
       </div>
-      <div class="turn-flow-actions">
-        <button
-          v-if="liveGameFlow.started && liveGameFlow.hasPriority"
-          type="button"
-          :disabled="!canPassLivePriority || isLiveFlowBusy || isUndoPending"
-          @click="submitLiveFlowAction('flow-pass-priority')"
-        >
-          Pass priority
-        </button>
-        <button
-          v-else-if="liveGameFlow.started && liveGameFlow.canAdvance"
-          type="button"
-          :disabled="!canControlLiveFlow || isLiveFlowBusy || isUndoPending"
-          @click="submitLiveFlowAction('flow-advance')"
-        >
-          Next step
-        </button>
-        <button
-          v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
-          type="button"
-          :disabled="isLiveFlowBusy || isUndoPending"
-          @click="submitLiveFlowAction('flow-hold-priority')"
-        >
-          Hold priority
-        </button>
-        <button
-          type="button"
-          :disabled="!canEndLiveTurn || isLiveFlowBusy || isUndoPending"
-          @click="submitLiveFlowAction('flow-end-turn')"
-        >
-          End turn
-        </button>
-      </div>
-    </div>
-    <div v-if="!isLiveGame" class="turn-flow" role="group" aria-label="Local game turn flow">
-      <div class="turn-flow-status" aria-live="polite">
-        <span>TURN {{ localFlow.turnNumber }} · {{ localActivePlayerName }}</span>
-        <div class="turn-flow-status-message">
-          <strong>{{ localDisplayFlow.phase }} · {{ localDisplayFlow.step }} · {{ localDisplayFlow.hasPriority ? `${localPriorityPlayerName} has priority` : "No priority" }}</strong>
+      <div v-if="!isLiveGame" class="turn-flow" role="group" aria-label="Local game turn flow">
+        <div class="turn-flow-status" aria-live="polite">
+          <span>TURN {{ localFlow.turnNumber }} · {{ localActivePlayerName }}</span>
+          <div class="turn-flow-status-message">
+            <strong>{{ localDisplayFlow.phase }} · {{ localDisplayFlow.step }} · {{ localDisplayFlow.hasPriority ? `${localPriorityPlayerName} has priority` : "No priority" }}</strong>
+          </div>
         </div>
-      </div>
-      <div class="turn-flow-actions">
-        <button v-if="localDisplayFlow.hasPriority" type="button" @click="passLocalPriority">Pass priority</button>
-        <button v-if="localFlow.stepIndex < turnSteps.length - 1" type="button" @click="advanceLocalStep">Next step</button>
-        <button type="button" @click="endLocalTurn">End turn</button>
+        <div class="turn-flow-actions">
+          <button v-if="localDisplayFlow.hasPriority" type="button" @click="passLocalPriority">Pass priority</button>
+          <button v-if="localFlow.stepIndex < turnSteps.length - 1" type="button" @click="advanceLocalStep">Next step</button>
+          <button type="button" @click="endLocalTurn">End turn</button>
+        </div>
       </div>
     </div>
     <p v-if="combatError" class="combat-error" role="alert">{{ combatError }}</p>
-    <div v-if="!isLiveGame" class="history-toolbar" role="group" aria-label="Local game history">
-      <button type="button" :disabled="!localUndoAvailable" @click="undoLocalActions()">Undo</button>
-      <button type="button" :disabled="!localRedoAvailable" @click="redoLocalAction">Redo</button>
-      <span>{{ localHistory.index }} actions · {{ localHistory.entries.length - 1 - localHistory.index }} redo</span>
-    </div>
     <p v-if="selectedGroupCard" class="sr-only" role="status">
       {{ selectedGroupCard.name }} selected. Choose another card's group action, or cancel from this card's action menu.
     </p>
@@ -2193,12 +2190,12 @@ function changeFormat(nextFormat) {
     <main class="game-table" :class="{ 'commander-format': showCommanderZones }">
       <section class="opponent-half" aria-label="Remote player area">
         <div class="opponent-heading" :class="{ 'multiplayer-heading': multiplayerMode }">
-          <div>
-            <span class="player-kicker">OPPONENT</span>
-            <h2>{{ multiplayerMode ? liveOpponent?.username || "Opponent board" : "Opponent board" }}</h2>
-          </div>
-          <span class="waiting-badge"><span></span> {{ multiplayerMode ? (liveOpponent?.connected ? "Connected" : "Waiting") : selectedOpponent?.username || "Not connected" }}</span>
           <div v-if="!multiplayerMode" class="opponent-controls">
+            <div v-if="!isLiveGame" class="history-toolbar" role="group" aria-label="Local game history">
+              <button type="button" :disabled="!localUndoAvailable" @click="undoLocalActions()">Undo</button>
+              <button type="button" :disabled="!localRedoAvailable" @click="redoLocalAction">Redo</button>
+              <span>{{ localHistory.index }} actions · {{ localHistory.entries.length - 1 - localHistory.index }} redo</span>
+            </div>
             <select
               aria-label="Choose opponent"
               :value="selectedOpponentId"
