@@ -249,7 +249,7 @@ h1 span { color: var(--accent); }
 .opponent-card-back { display: grid; width: clamp(20px, 3vw, 30px); height: clamp(29px, 4vw, 42px); flex: 0 0 auto; place-items: center; border: 1px solid #a9b88e99; border-radius: 3px; color: #c6e47b; background: repeating-linear-gradient(45deg, #263725, #263725 3px, #1d2b1f 3px, #1d2b1f 6px); font-size: 10px; }
 .opponent-zone-cards { display: flex; flex: 1 1 auto; align-items: flex-start; justify-content: safe center; gap: 5px; overflow: auto; padding: 0 1px; }
 .opponent-game-card { width: clamp(50px, 5.76vw, 75px); }
-.opponent-zone .game-card-tools[open] { min-width: 105px; }
+.opponent-zone .game-card-tools[open] { min-width: min(105px, calc(100vw - 16px)); }
 .zone-opponent-combat .opponent-zone-cards { container-type: size; gap: 8px; overflow: visible; }
 .game-zone.zone-combat .zone-cards { container-type: size; gap: 11px; overflow: visible; }
 .zone-opponent-combat .card-group.is-card-group, .game-zone.zone-combat .card-group.is-card-group { --group-peek: 24px; }
@@ -261,12 +261,14 @@ h1 span { color: var(--accent); }
 .game-zone.zone-battlefield { grid-area: 5 / 2 / 7 / 3; z-index: 1; }
 .zone-graveyard { grid-area: 7 / 3; }
 .game-zone.zone-combat { grid-area: 5 / 2; z-index: 2; margin: 0; padding: 0; overflow: visible; border: 0; border-radius: 0; background: transparent; pointer-events: none; }
+.zone-opponent-combat:has(.game-card-tools[open]), .game-zone.zone-combat:has(.game-card-tools[open]) { z-index: 9; }
 .game-zone.zone-exile { grid-area: 7 / 1; }
 .game-zone.zone-combat .game-card { width: calc(98cqh * .715); }
 .zone-opponent-combat .game-card, .game-zone.zone-combat .game-card { pointer-events: auto; }
 .is-positioned-battlefield .opponent-zone-cards, .is-positioned-battlefield .zone-cards { position: absolute; inset: 5px 5px 5px; display: block; overflow: hidden; }
 .is-positioned-battlefield .opponent-zone-empty, .is-positioned-battlefield .zone-empty { position: absolute; top: 50%; right: 0; left: 0; transform: translateY(-50%); margin: 0; pointer-events: none; }
-.combat-drop-target { grid-area: 4 / 2 / 6 / 3; z-index: 8; display: grid; place-items: center; pointer-events: none; }
+.combat-drop-target { grid-area: 4 / 2 / 6 / 3; z-index: 0; display: grid; place-items: center; pointer-events: none; }
+.combat-drop-target.is-active { z-index: 8; }
 .combat-drop-target > span { display: grid; width: clamp(72px, 9vw, 112px); aspect-ratio: 1; place-items: center; border: 2px solid #d2e6a659; border-radius: 50%; color: #e1edc0; background: radial-gradient(circle, #18251b99 0 52%, #18251b55 53% 100%); box-shadow: 0 0 0 5px #17221938, 0 3px 12px #0005; font: 700 10px "DM Mono", monospace; letter-spacing: 1.5px; text-transform: uppercase; pointer-events: auto; }
 .card-preview-zone { grid-area: 3 / 3 / 7 / 4; display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; padding: 7px; border: 1px solid #a6b58c40; border-radius: 7px; background: #101a1470; pointer-events: none; }
 .card-preview-zone.is-pinned { pointer-events: auto; }
@@ -333,6 +335,8 @@ h1 span { color: var(--accent); }
 .card-group { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
 .card-group.is-card-group { --group-peek: 16px; position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 0; width: max-content; }
 .game-card { position: relative; width: clamp(62px, 7.2vw, 94px); flex: 0 0 auto; }
+.card-group:has(.game-card-tools[open]) { z-index: 1000 !important; }
+.game-card:has(.game-card-tools[open]), .card-group.is-card-group .game-card:has(.game-card-tools[open]) { z-index: 1000 !important; }
 .game-card.is-group-selected .game-card-face { border-color: var(--accent); box-shadow: 0 0 0 2px #c6e47b8c, 0 5px 13px #000a; }
 .card-group.is-card-group .game-card.is-grouped-card { position: absolute; top: calc(var(--stack-index) * var(--group-peek)); left: 0; }
 .card-group.is-card-group .game-card.is-group-main-card { margin-top: calc(var(--stacked-card-count) * var(--group-peek)); }
@@ -358,7 +362,8 @@ h1 span { color: var(--accent); }
 .face-down-toggle { position: absolute; z-index: 4; top: 25px; right: 3px; display: grid; width: 19px; height: 19px; place-items: center; padding: 0; border: 1px solid #d5e0c599; border-radius: 50%; color: #fff; background: #111a14de; font-size: 12px; line-height: 1; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .12s; }
 .game-card:hover .face-down-toggle, .game-card:focus-within .face-down-toggle { opacity: 1; pointer-events: auto; }
 .face-down-toggle:hover, .face-down-toggle:focus-visible { border-color: var(--accent); color: var(--accent); }
-.game-card-tools[open] { right: 0; left: 0; padding: 6px; border: 1px solid #708064; border-radius: 5px; background: #131c16f5; box-shadow: 0 5px 15px #000b; }
+.game-card-tools[open] { right: 0; left: auto; box-sizing: border-box; width: max-content; max-width: min(220px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow: auto; padding: 6px; border: 1px solid #708064; border-radius: 5px; background: #131c16f5; box-shadow: 0 5px 15px #000b; }
+.game-card-tools[open].has-combat-controls { min-width: min(155px, calc(100vw - 16px)); }
 .game-card-tools[open] summary { margin-left: auto; }
 .game-card-tools label { display: block; margin: 5px 0 3px; color: #a9b39f; font-size: 8px; }
 .game-card-tools select, .counter-form input { width: 100%; min-width: 0; padding: 5px; border: 1px solid #3d4c40; border-radius: 4px; color: #d8ddcf; background: #111a14; font-size: 8px; }
@@ -366,11 +371,26 @@ h1 span { color: var(--accent); }
 .counter-form { margin-top: 5px; }
 .counter-form label { margin-top: 0; }
 .counter-form > div { display: flex; gap: 4px; }
+.counter-form select { flex: 1 1 auto; }
 .counter-form button { padding: 4px 6px; }
 .counter-list { display: grid; gap: 3px; margin-top: 5px; }
 .counter-list > div { display: flex; align-items: center; gap: 4px; color: #c7d2bc; font-size: 8px; }
 .counter-list span { flex: 1; }
 .counter-list button { width: 19px; height: 18px; border: 1px solid #465743; border-radius: 3px; color: var(--accent); background: #1a251c; }
+.combat-assignment { display: grid; gap: 3px; margin-top: 5px; padding-top: 4px; border-top: 1px solid #52634a; color: #d8ddcf; font-size: 8px; }
+.damage-allocation { display: grid; gap: 3px; }
+.damage-row { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.damage-allocation label { flex: 1 1 auto; margin: 0; }
+.damage-allocation input { min-width: 0; padding: 3px; border: 1px solid #3d4c40; border-radius: 3px; color: #d8ddcf; background: #111a14; font-size: 8px; }
+.combat-error { position: absolute; z-index: 12; top: 74px; right: 12px; max-width: min(420px, calc(100vw - 24px)); margin: 0; padding: 6px 9px; border: 1px solid #a95545; border-radius: 5px; color: #ffe0d7; background: #351b18f2; font-size: 10px; }
+.game-card-stats { position: absolute; z-index: 4; right: 3px; bottom: 3px; display: flex; align-items: flex-end; flex-direction: column; gap: 2px; }
+.loyalty-count, .power-toughness { display: block; padding: 2px 4px; border: 1px solid #d7ed9f99; border-radius: 8px; color: #f0ffc7; background: #10180de8; font: 8px "DM Mono", monospace; }
+.damage-chip { position: absolute; z-index: 4; top: 28px; left: 3px; padding: 2px 4px; border: 1px solid #c57a57; border-radius: 8px; color: #ffe5d8; background: #351b18e8; font: 7px "DM Mono", monospace; }
+.combat-role-chip { position: absolute; z-index: 4; bottom: 3px; left: 3px; max-width: calc(100% - 42px); overflow: hidden; padding: 2px 4px; border: 1px solid var(--combat-accent); border-radius: 8px; color: var(--combat-accent); background: #10180de8; font: 6px "DM Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.game-card.is-combat-linked { outline: 2px solid var(--combat-accent); outline-offset: 1px; }
+.poison-tracker { display: flex; align-items: center; justify-content: center; gap: 4px; color: #c6e47b; font: 7px "DM Mono", monospace; }
+.poison-tracker button { width: 17px; height: 17px; padding: 0; border: 1px solid #52634a; border-radius: 50%; color: var(--accent); background: #1a251c; line-height: 1; }
+.poison-tracker button:disabled { opacity: .45; }
 .zone-empty { margin: auto 4px; color: #9aa692; font-size: 8px; text-align: center; }
 .card-preview-dialog { position: relative; max-width: min(90vw, 488px); max-height: 90vh; overflow: visible; padding: 0; border: 0; border-radius: 10px; color: inherit; background: transparent; }
 .card-preview-dialog::backdrop { background: #050906d9; backdrop-filter: blur(2px); }
@@ -462,7 +482,8 @@ h1 span { color: var(--accent); }
   .game-card { width: clamp(54px, 16vw, 78px); }
   .is-grouped-card .game-card-tools { top: 3px; right: 3px; }
   .is-grouped-card .game-card-tools summary { width: 13px; height: 13px; font-size: 7px; line-height: 10px; }
-  .game-card-tools[open] { min-width: 105px; }
+  .game-card-tools[open] { min-width: min(105px, calc(100vw - 16px)); }
+  .game-card-tools[open].has-combat-controls { min-width: min(155px, calc(100vw - 16px)); }
   .local-avatar { width: 29px; height: 29px; font-size: 17px; }
   .life-tracker { gap: 3px; }
   .life-tracker > button { width: 19px; height: 19px; font-size: 12px; }

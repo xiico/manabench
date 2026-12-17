@@ -8,6 +8,8 @@ const deckCardSchema = new mongoose.Schema(
     typeLine: { type: String, default: "", maxlength: 160 },
     manaCost: { type: String, default: "", maxlength: 120 },
     manaValue: { type: Number, default: null, min: 0 },
+    power: { type: String, default: null, maxlength: 20 },
+    toughness: { type: String, default: null, maxlength: 20 },
     colors: { type: [String], default: [] },
     colorIdentity: { type: [String], default: [] },
     metadataSource: { type: String, default: "" },
@@ -19,7 +21,9 @@ const deckCardSchema = new mongoose.Schema(
             name: { type: String, required: true, maxlength: 120 },
             typeLine: { type: String, default: "", maxlength: 160 },
             oracleText: { type: String, default: "" },
-            imageUrl: { type: String, default: "" }
+            imageUrl: { type: String, default: "" },
+            power: { type: String, default: null, maxlength: 20 },
+            toughness: { type: String, default: null, maxlength: 20 }
           },
           { _id: false }
         )

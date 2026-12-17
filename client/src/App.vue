@@ -169,6 +169,8 @@ function addCard(card) {
     existing.faces = card.faces || existing.faces || [];
     existing.manaCost = card.mana_cost ?? existing.manaCost ?? "";
     existing.manaValue = card.mana_value ?? existing.manaValue ?? null;
+    existing.power = card.power ?? existing.power ?? null;
+    existing.toughness = card.toughness ?? existing.toughness ?? null;
     existing.colors = card.colors || existing.colors || [];
     existing.colorIdentity = card.color_identity || existing.colorIdentity || [];
     existing.metadataSource = "scryfall";
@@ -185,6 +187,8 @@ function createDeckCard(card, quantity) {
     typeLine: card.type_line || "",
     manaCost: card.mana_cost || "",
     manaValue: card.mana_value ?? null,
+    power: card.power ?? null,
+    toughness: card.toughness ?? null,
     colors: card.colors || [],
     colorIdentity: card.color_identity || [],
     metadataSource: "scryfall",

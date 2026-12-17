@@ -41,6 +41,8 @@ const liveUndoPreview = ref(null);
 const liveUndoPreviewCode = ref("");
 const prioritySecondsRemaining = ref(0);
 const priorityTimeRemainingMs = ref(0);
+const combatError = ref("");
+const damageDrafts = ref({});
 let liveConnectionPromise = null;
 let soloGameBackup = null;
 let priorityCountdownInterval = null;
@@ -63,6 +65,31 @@ const zoneDefinitions = [
 
 let nextCardId = 0;
 let nextCardGroupId = 0;
+const cardCounterTypes = [
+  { value: "+1/+1", label: "+1/+1" },
+  { value: "-1/-1", label: "-1/-1" },
+  { value: "Loyalty", label: "Loyalty counters" },
+  { value: "Lore", label: "Lore counters" },
+  { value: "Stun", label: "Stun counters" },
+  { value: "Keyword", label: "Keyword counter…" },
+  { value: "Charge", label: "Charge counters" },
+  { value: "Custom", label: "Custom…" }
+];
+const standardCardCounterTypes = new Set(cardCounterTypes.filter(({ value }) => !["Keyword", "Custom"].includes(value)).map(({ value }) => value));
+const turnSteps = [
+  { phase: "Beginning", step: "Untap step", hasPriority: false },
+  { phase: "Beginning", step: "Upkeep", hasPriority: true },
+  { phase: "Beginning", step: "Draw step", hasPriority: true },
+  { phase: "Precombat main", step: "Main phase", hasPriority: true },
+  { phase: "Combat", step: "Beginning of combat", hasPriority: true },
+  { phase: "Combat", step: "Declare attackers", hasPriority: true },
+  { phase: "Combat", step: "Declare blockers", hasPriority: true },
+  { phase: "Combat", step: "Combat damage", hasPriority: true },
+  { phase: "Combat", step: "End of combat", hasPriority: true },
+  { phase: "Postcombat main", step: "Main phase", hasPriority: true },
+  { phase: "Ending", step: "End step", hasPriority: true },
+  { phase: "Ending", step: "Cleanup", hasPriority: false }
+];
 const localCardDefinitions = new Map();
 function createGameCard(card, owner) {
   const gameId = `${card.scryfallId}-${nextCardId++}`;
@@ -77,7 +104,12 @@ function createGameCard(card, owner) {
     faceDown: false,
     tapped: false,
     counters: [],
-    counterDraft: "+1/+1"
+    counterDraft: "+1/+1",
+    counterNameDraft: "",
+    attackTargetId: null,
+    blockedAttackerId: null,
+    damageAssignment: null,
+    markedDamage: 0
   };
 }
 
@@ -102,6 +134,10 @@ function resetCardForZoneChange(card) {
   card.counters = [];
   card.faceDown = false;
   card.faceIndex = 0;
+  card.attackTargetId = null;
+  card.blockedAttackerId = null;
+  card.damageAssignment = null;
+  card.markedDamage = 0;
 }
 
 function moveLocalCardToZone(card, zone, previousZone = card.zone || "library") {
@@ -168,6 +204,9 @@ const localDeck = ref(props.deck.id || props.deck.cards.length ? props.deck : nu
 const selectedLocalDeckId = ref(props.deck.id || "");
 const life = ref(20);
 const opponentLife = ref(null);
+const poison = ref(0);
+const opponentPoison = ref(0);
+const localFlow = ref({ activePlayerId: "local", priorityPlayerId: null, turnNumber: 1, stepIndex: 0 });
 const openingHandDrawn = ref(false);
 const mulliganCount = ref(0);
 const openingHandKept = ref(false);
@@ -209,6 +248,10 @@ function captureLocalGameState() {
         zone: card.zone || null,
         tapped: inPlayArea && card.tapped,
         counters: inPlayArea ? card.counters : [],
+        attackTargetId: card.attackTargetId || null,
+        blockedAttackerId: card.blockedAttackerId || null,
+        damageAssignment: card.damageAssignment || null,
+        markedDamage: card.markedDamage || 0,
         faceDown: card.faceDown,
         faceIndex: inPlayArea ? card.faceIndex : 0,
         groupId: card.groupId,
@@ -219,6 +262,9 @@ function captureLocalGameState() {
     }),
     life: life.value,
     opponentLife: opponentLife.value,
+    poison: poison.value,
+    opponentPoison: opponentPoison.value,
+    localFlow: localFlow.value,
     format: format.value,
     openingHandDrawn: openingHandDrawn.value,
     mulliganCount: mulliganCount.value,
@@ -260,7 +306,8 @@ function restoreLocalGameState(state) {
       ...definition,
       ...cardState,
       gameId,
-      counterDraft: cardState.owner === "opponent" ? "" : "+1/+1"
+      counterDraft: "+1/+1",
+      counterNameDraft: ""
     };
     if (cardState.zone === null) delete card.zone;
     return card;
@@ -270,11 +317,15 @@ function restoreLocalGameState(state) {
   cardsInZones.value = state.cardsInZones.map(restoreCard);
   life.value = state.life;
   opponentLife.value = state.opponentLife;
+  poison.value = state.poison ?? 0;
+  opponentPoison.value = state.opponentPoison ?? 0;
+  localFlow.value = state.localFlow || { activePlayerId: "local", priorityPlayerId: null, turnNumber: 1, stepIndex: 0 };
   format.value = state.format;
   openingHandDrawn.value = state.openingHandDrawn;
   mulliganCount.value = state.mulliganCount;
   openingHandKept.value = state.openingHandKept;
   groupSelection.value = null;
+  damageDrafts.value = {};
   draggedCardId.value = null;
   draggedCardElement.value = null;
   draggedCardOffset.value = null;
@@ -369,6 +420,18 @@ const liveDisplayFlowPlayer = computed(() => multiplayerRoom.value?.players.find
 const liveDisplayPriorityPlayer = computed(() => multiplayerRoom.value?.players.find((player) =>
   player.id === liveDisplayFlow.value?.priorityPlayerId
 ));
+const localDisplayFlow = computed(() => ({
+  ...turnSteps[localFlow.value.stepIndex],
+  turnNumber: localFlow.value.turnNumber,
+  activePlayerId: localFlow.value.activePlayerId,
+  priorityPlayerId: localFlow.value.priorityPlayerId,
+  hasPriority: turnSteps[localFlow.value.stepIndex].hasPriority
+}));
+const localActivePlayerName = computed(() => localFlow.value.activePlayerId === "local" ? "Local player" : "Opponent");
+const localPriorityPlayerName = computed(() => localFlow.value.priorityPlayerId === "local" ? "Local player" : "Opponent");
+const activeCombatOwner = computed(() => isLiveGame.value
+  ? liveGameFlow.value?.activePlayerId === liveOwnPlayer.value?.id ? "local" : "opponent"
+  : localFlow.value.activePlayerId);
 const liveDisplayOwnPlayer = computed(() => liveUndoPreview.value?.players.find((player) => player.isSelf) ||
   liveOwnPlayer.value);
 const canControlLiveFlow = computed(() => Boolean(liveGameFlow.value?.started &&
@@ -452,6 +515,7 @@ onMounted(() => {
 
 function removePlayerCards(owner) {
   const removedCards = cardsInZones.value.filter((card) => card.owner === owner);
+  for (const card of removedCards) clearLocalCombatLinks(card);
   const removedGroupIds = new Set(removedCards.map((card) => card.groupId).filter(Boolean));
   cardsInZones.value = cardsInZones.value.filter((card) => card.owner !== owner);
 
@@ -477,6 +541,10 @@ async function selectLocalDeck(deckId) {
   openingHandDrawn.value = false;
   mulliganCount.value = 0;
   openingHandKept.value = false;
+  poison.value = 0;
+  opponentPoison.value = 0;
+  localFlow.value = { activePlayerId: "local", priorityPlayerId: null, turnNumber: 1, stepIndex: 0 };
+  resetLocalCombatDamage();
   removePlayerCards("local");
   isLoadingLocalDeck.value = false;
   opponentError.value = "";
@@ -541,6 +609,10 @@ function backupSoloGame() {
     selectedOpponentId: selectedOpponentId.value,
     selectedOpponentDeckId: selectedOpponentDeckId.value,
     life: life.value,
+    poison: poison.value,
+    opponentPoison: opponentPoison.value,
+    localFlow: localFlow.value,
+    damageDrafts: JSON.parse(JSON.stringify(damageDrafts.value)),
     format: format.value,
     openingHandDrawn: openingHandDrawn.value,
     mulliganCount: mulliganCount.value,
@@ -560,6 +632,10 @@ function restoreSoloGame() {
   selectedOpponentId.value = soloGameBackup.selectedOpponentId;
   selectedOpponentDeckId.value = soloGameBackup.selectedOpponentDeckId;
   life.value = soloGameBackup.life;
+  poison.value = soloGameBackup.poison;
+  opponentPoison.value = soloGameBackup.opponentPoison;
+  localFlow.value = soloGameBackup.localFlow;
+  damageDrafts.value = soloGameBackup.damageDrafts || {};
   format.value = soloGameBackup.format;
   openingHandDrawn.value = soloGameBackup.openingHandDrawn;
   mulliganCount.value = soloGameBackup.mulliganCount;
@@ -570,7 +646,9 @@ function restoreSoloGame() {
 }
 
 function applyLiveRoomState(room) {
+  const previousTurnNumber = multiplayerRoom.value?.game?.flow?.turnNumber;
   multiplayerRoom.value = room;
+  if (room.game?.flow?.turnNumber !== previousTurnNumber) damageDrafts.value = {};
   liveRoomCode.value = room.code;
 
   const pendingPreview = room.game?.undo?.pending?.preview;
@@ -637,6 +715,7 @@ function applyLiveRoomState(room) {
       tapped: false,
       counters: [],
       counterDraft: "",
+      counterNameDraft: "",
       faces: [],
       groupId: null,
       groupOrder: null
@@ -648,6 +727,8 @@ function applyLiveRoomState(room) {
   opponentDeck.value = other ? { name: other.deckName } : null;
   life.value = displaySelf.life;
   opponentLife.value = other?.life ?? null;
+  poison.value = displaySelf.poison || 0;
+  opponentPoison.value = other?.poison || 0;
   format.value = displayGame.format;
   groupSelection.value = null;
   focusedCard.value = null;
@@ -950,6 +1031,8 @@ async function createToken(card) {
     imageUrl: card.imageUrl || "",
     typeLine: card.type_line || "",
     oracleText: card.oracleText || "",
+    power: card.power ?? null,
+    toughness: card.toughness ?? null,
     faces: card.faces || []
   };
   try {
@@ -1065,7 +1148,7 @@ function cancelLibraryAction() {
 function closeCardActionMenu(event) {
   const details = event.currentTarget.closest("details");
   if (!details) return;
-  if (event.type === "click" && event.target.closest?.(".counter-form, .counter-list")) return;
+  if (event.type === "click" && event.target.closest?.(".counter-form, .counter-list, .damage-allocation")) return;
   if (event.type === "click" &&
     (event.target.closest?.("summary") || !event.target.closest?.("button"))) return;
   details.open = false;
@@ -1179,15 +1262,280 @@ function displayedFace(card) {
   if (face) {
     return {
       ...face,
-      imageUrl: face.imageUrl || card.imageUrl
+      imageUrl: face.imageUrl || card.imageUrl,
+      power: face.power ?? card.power,
+      toughness: face.toughness ?? card.toughness
     };
   }
   return {
     name: card.name,
     imageUrl: card.imageUrl,
     typeLine: card.typeLine,
-    oracleText: card.oracleText
+    oracleText: card.oracleText,
+    power: card.power,
+    toughness: card.toughness
   };
+}
+
+function adjustedStat(card, stat) {
+  const value = displayedFace(card)[stat];
+  const textValue = value === null || value === undefined ? "" : String(value);
+  if (!/^-?\d+$/.test(textValue)) return value ?? null;
+  const statIndex = stat === "power" ? 1 : 2;
+  const counterModifier = (card.counters || []).reduce((total, counter) => {
+    if (counter.kind === "keyword") return total;
+    const match = /^([+-]?\d+)\/([+-]?\d+)$/.exec(counter.name || "");
+    return match ? total + Number(match[statIndex]) * counter.count : total;
+  }, 0);
+  return String(Number(textValue) + counterModifier);
+}
+
+function currentPower(card) {
+  const value = adjustedStat(card, "power");
+  if (value === null) return null;
+  return /^-?\d+$/.test(value) ? Number(value) : null;
+}
+
+function currentToughness(card) {
+  const value = adjustedStat(card, "toughness");
+  if (value === null) return null;
+  return /^-?\d+$/.test(value) ? Number(value) : null;
+}
+
+function currentStats(card) {
+  const power = currentPower(card);
+  const toughness = currentToughness(card);
+  if (power === null || toughness === null) {
+    const face = displayedFace(card);
+    return face.power !== null && face.power !== undefined && face.toughness !== null && face.toughness !== undefined
+      ? `${face.power}/${face.toughness}`
+      : "";
+  }
+  return `${power}/${toughness}`;
+}
+
+function loyaltyCounterCount(card) {
+  return (card.counters || []).find((counter) => counter.name.toLowerCase() === "loyalty")?.count || 0;
+}
+
+function combatCreature(card) {
+  return /\bCreature\b/i.test(card.typeLine || "") && !card.faceDown;
+}
+
+function displayedEntries(zone) {
+  if (!isCombatZone(zone.key)) return zone.entries;
+  const attackerOrder = new Map(cardsInZones.value
+    .filter((card) => isCombatZone(card.zone) && sideOfCard(card) === activeCombatOwner.value)
+    .map((card, index) => [card.gameId, index]));
+  return [...zone.entries].sort((first, second) => {
+    const firstCard = first.mainCard;
+    const secondCard = second.mainCard;
+    const firstIndex = attackerOrder.get(firstCard.blockedAttackerId || firstCard.gameId) ?? Number.MAX_SAFE_INTEGER;
+    const secondIndex = attackerOrder.get(secondCard.blockedAttackerId || secondCard.gameId) ?? Number.MAX_SAFE_INTEGER;
+    return firstIndex - secondIndex;
+  });
+}
+
+function combatRoleLabel(card) {
+  if (card.blockedAttackerId) {
+    const attacker = cardsInZones.value.find((item) => item.gameId === card.blockedAttackerId);
+    return attacker ? `Blocking ${attacker.name}` : "Blocking";
+  }
+  if (!card.attackTargetId) return "";
+  const assigned = card.damageAssignment ? ` · ${card.damageAssignment.targetAmount} damage` : "";
+  return `Attacking ${attackTargetLabel(card)}${assigned}`;
+}
+
+function combatLinkStyle(card) {
+  const linkedId = card.blockedAttackerId || card.gameId;
+  let hash = 0;
+  for (const character of linkedId) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  return { "--combat-accent": `hsl(${hash % 360} 64% 72%)` };
+}
+
+function opposingOwner(card) {
+  return sideOfCard(card) === "local" ? "opponent" : "local";
+}
+
+function sideOfCard(card) {
+  return card.zone?.startsWith("opponent-") ? "opponent" : "local";
+}
+
+function combatAttackersFor(blocker) {
+  return cardsInZones.value.filter((card) => isCombatZone(card.zone) && sideOfCard(card) === activeCombatOwner.value &&
+    sideOfCard(card) !== sideOfCard(blocker) && combatCreature(card));
+}
+
+function blockersFor(attacker) {
+  return cardsInZones.value.filter((card) => isCombatZone(card.zone) &&
+    card.blockedAttackerId === attacker.gameId);
+}
+
+function attackTargetOptions(attacker) {
+  const targetOwner = opposingOwner(attacker);
+  const targetPlayerId = isLiveGame.value
+    ? (targetOwner === "local" ? liveOwnPlayer.value?.id : liveOpponent.value?.id)
+    : targetOwner;
+  const options = targetPlayerId
+    ? [{ id: `player:${targetPlayerId}`, label: targetOwner === "local" ? "You" : "Opponent" }]
+    : [];
+  for (const card of cardsInZones.value) {
+    if (sideOfCard(card) === targetOwner && isPlayArea(card.zone) && !card.faceDown &&
+      /\bPlaneswalker\b/i.test(card.typeLine || "")) {
+      options.push({ id: card.gameId, label: card.name });
+    }
+  }
+  return options;
+}
+
+function attackTargetLabel(attacker) {
+  const targetId = attacker.attackTargetId;
+  if (!targetId) return "No target";
+  if (targetId.startsWith("player:")) {
+    const playerId = targetId.slice("player:".length);
+    if (isLiveGame.value) {
+      return playerId === liveOwnPlayer.value?.id ? "You" : liveOpponent.value?.username || "Opponent";
+    }
+    return playerId === "local" ? "You" : "Opponent";
+  }
+  return cardsInZones.value.find((card) => card.gameId === targetId)?.name || "Planeswalker";
+}
+
+function damageDraftFor(attacker) {
+  const draft = damageDrafts.value[attacker.gameId] || {
+    targetAmount: attacker.damageAssignment?.targetAmount || 0,
+    blockers: {}
+  };
+  for (const blocker of blockersFor(attacker)) {
+    if (draft.blockers[blocker.gameId] === undefined) {
+      draft.blockers[blocker.gameId] = attacker.damageAssignment?.blockers
+        ?.find((assignment) => assignment.gameId === blocker.gameId)?.amount || 0;
+    }
+  }
+  damageDrafts.value[attacker.gameId] = draft;
+  return draft;
+}
+
+function refreshLocalMarkedDamage() {
+  for (const card of cardsInZones.value) card.markedDamage = 0;
+  for (const attacker of cardsInZones.value) {
+    for (const assignment of attacker.damageAssignment?.blockers || []) {
+      const blocker = cardsInZones.value.find((card) => card.gameId === assignment.gameId);
+      if (blocker) blocker.markedDamage += assignment.amount;
+    }
+  }
+}
+
+function clearLocalCombatLinks(card) {
+  if (card.blockedAttackerId) {
+    const attacker = cardsInZones.value.find((item) => item.gameId === card.blockedAttackerId);
+    if (attacker) {
+      attacker.damageAssignment = null;
+      delete damageDrafts.value[attacker.gameId];
+    }
+  }
+  for (const other of cardsInZones.value) {
+    if (other.gameId === card.gameId) continue;
+    if (other.blockedAttackerId === card.gameId) other.blockedAttackerId = null;
+    if (other.attackTargetId === card.gameId) {
+      other.attackTargetId = null;
+      other.damageAssignment = null;
+      delete damageDrafts.value[other.gameId];
+    }
+  }
+  delete damageDrafts.value[card.gameId];
+  card.attackTargetId = null;
+  card.blockedAttackerId = null;
+  card.damageAssignment = null;
+  refreshLocalMarkedDamage();
+}
+
+function clearCombatDraftsForCard(card) {
+  delete damageDrafts.value[card.gameId];
+  if (card.blockedAttackerId) delete damageDrafts.value[card.blockedAttackerId];
+  for (const other of cardsInZones.value) {
+    if (other.blockedAttackerId === card.gameId || other.attackTargetId === card.gameId) {
+      delete damageDrafts.value[other.gameId];
+    }
+  }
+}
+
+function resetLocalCombatDamage() {
+  for (const card of cardsInZones.value) {
+    card.attackTargetId = null;
+    card.blockedAttackerId = null;
+    card.damageAssignment = null;
+    card.markedDamage = 0;
+  }
+  damageDrafts.value = {};
+}
+
+function setCombatTarget(attacker, targetId) {
+  delete damageDrafts.value[attacker.gameId];
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "combat-target", gameId: attacker.gameId, targetId });
+    return;
+  }
+  attacker.attackTargetId = targetId;
+  attacker.damageAssignment = null;
+  refreshLocalMarkedDamage();
+  combatError.value = "";
+}
+
+function setCombatBlock(blocker, attackerId) {
+  if (blocker.blockedAttackerId) delete damageDrafts.value[blocker.blockedAttackerId];
+  if (attackerId) delete damageDrafts.value[attackerId];
+  if (isLiveGame.value) {
+    submitLiveAction({
+      type: attackerId ? "combat-block" : "combat-unblock",
+      gameId: blocker.gameId,
+      ...(attackerId ? { attackerId } : {})
+    });
+    return;
+  }
+  if (blocker.blockedAttackerId) {
+    const previousAttacker = cardsInZones.value.find((card) => card.gameId === blocker.blockedAttackerId);
+    if (previousAttacker) previousAttacker.damageAssignment = null;
+  }
+  blocker.blockedAttackerId = attackerId || null;
+  const attacker = cardsInZones.value.find((card) => card.gameId === attackerId);
+  if (attacker) attacker.damageAssignment = null;
+  refreshLocalMarkedDamage();
+  combatError.value = "";
+}
+
+async function applyCombatDamage(attacker) {
+  const draft = damageDraftFor(attacker);
+  const blockers = blockersFor(attacker);
+  const allocations = blockers.map((blocker) => ({
+    gameId: blocker.gameId,
+    amount: Number(draft.blockers[blocker.gameId])
+  }));
+  const targetAmount = Number(draft.targetAmount);
+  if (!Number.isInteger(targetAmount) || targetAmount < 0 ||
+    allocations.some((allocation) => !Number.isInteger(allocation.amount) || allocation.amount < 0)) {
+    combatError.value = "Damage assignments must be nonnegative whole numbers.";
+    return;
+  }
+  const total = targetAmount + allocations.reduce((sum, allocation) => sum + allocation.amount, 0);
+  const power = currentPower(attacker);
+  if (power === null) {
+    combatError.value = "This creature has no numeric power for a damage assignment.";
+    return;
+  }
+  if (total > power) {
+    combatError.value = `Assigned damage (${total}) exceeds this creature's current power (${power}).`;
+    return;
+  }
+  const assignment = { targetId: attacker.attackTargetId, targetAmount, blockers: allocations };
+  if (isLiveGame.value) {
+    const succeeded = await submitLiveAction({ type: "combat-damage", gameId: attacker.gameId, ...assignment });
+    if (!succeeded) return;
+  } else {
+    attacker.damageAssignment = assignment;
+    refreshLocalMarkedDamage();
+  }
+  combatError.value = "";
 }
 
 function drawCard(destination = "hand", source = library) {
@@ -1302,6 +1650,9 @@ function moveCard(card, zone, position = null) {
   if (isLiveGame.value) {
     const canMoveToGraveyard = zone === "graveyard" && canMoveLiveCardsToGraveyard.value;
     if ((!canUseLiveGameActions.value && !canMoveToGraveyard) || card.owner !== "local") return;
+    if (card.zone !== zone) {
+      for (const member of getGroupMembers(card)) clearCombatDraftsForCard(member);
+    }
     submitLiveAction({ type: "move", gameId: card.gameId, zone, ...(position ? { position } : {}) });
     return;
   }
@@ -1311,6 +1662,7 @@ function moveCard(card, zone, position = null) {
 
   for (const movedCard of groupCards) {
     removeCardFromCollections(movedCard);
+    if (movedCard.zone !== zone) clearLocalCombatLinks(movedCard);
     if (movedCard.isToken && !["battlefield", "combat", "opponent-battlefield", "opponent-combat"].includes(zone)) {
       removeCardFromGroup(movedCard);
       continue;
@@ -1447,6 +1799,9 @@ function removeCardFromGroup(card) {
 function groupCards(firstId, secondId) {
   if (!firstId || firstId === secondId) return;
   if (isLiveGame.value) {
+    const firstCard = cardsInZones.value.find((card) => card.gameId === firstId);
+    const secondCard = cardsInZones.value.find((card) => card.gameId === secondId);
+    if (firstCard && secondCard && firstCard.zone !== secondCard.zone) clearCombatDraftsForCard(firstCard);
     submitLiveAction({ type: "group", firstId, secondId });
     groupSelection.value = null;
     return;
@@ -1463,6 +1818,7 @@ function groupCards(firstId, secondId) {
   }
 
   removeCardFromGroup(firstCard);
+  if (firstCard.zone !== secondCard.zone) clearLocalCombatLinks(firstCard);
   moveLocalCardToZone(firstCard, secondCard.zone, firstCard.zone);
   let groupId = secondCard.groupId;
   if (!groupId) {
@@ -1562,32 +1918,61 @@ function closePreview() {
   pinnedCardId.value = null;
 }
 
+function counterNameFor(card) {
+  if (card.counterDraft === "Keyword") {
+    return card.counterNameDraft.trim();
+  }
+  if (card.counterDraft === "Custom") return card.counterNameDraft.trim();
+  return standardCardCounterTypes.has(card.counterDraft) ? card.counterDraft : "";
+}
+
+function counterKindFor(card) {
+  if (card.counterDraft === "Keyword") return "keyword";
+  if (card.counterDraft === "Custom") return "custom";
+  return "standard";
+}
+
 function addCounter(card) {
   if (!isPlayArea(card.zone)) return;
-  const name = card.counterDraft.trim();
+  const name = counterNameFor(card);
   if (!name) return;
+  const kind = counterKindFor(card);
   if (isLiveGame.value) {
-    submitLiveAction({ type: "counter", gameId: card.gameId, name, amount: 1 });
+    delete damageDrafts.value[card.gameId];
+    submitLiveAction({ type: "counter", gameId: card.gameId, name, kind, amount: 1 });
     card.counterDraft = "+1/+1";
+    card.counterNameDraft = "";
     return;
   }
-  const existing = card.counters.find((counter) => counter.name.toLowerCase() === name.toLowerCase());
+  const existing = card.counters.find((counter) => counter.name.toLowerCase() === name.toLowerCase() && (counter.kind || "standard") === kind);
   if (existing) {
     existing.count += 1;
   } else {
-    card.counters.push({ name, count: 1 });
+    card.counters.push({ name, kind, count: 1 });
+  }
+  card.counterNameDraft = "";
+  delete damageDrafts.value[card.gameId];
+  if (card.damageAssignment) {
+    card.damageAssignment = null;
+    refreshLocalMarkedDamage();
   }
 }
 
 function changeCounter(card, counter, amount) {
   if (!isPlayArea(card.zone)) return;
   if (isLiveGame.value) {
-    submitLiveAction({ type: "counter", gameId: card.gameId, name: counter.name, amount });
+    delete damageDrafts.value[card.gameId];
+    submitLiveAction({ type: "counter", gameId: card.gameId, name: counter.name, kind: counter.kind || "standard", amount });
     return;
   }
   counter.count += amount;
   if (counter.count <= 0) {
     card.counters = card.counters.filter((item) => item !== counter);
+  }
+  delete damageDrafts.value[card.gameId];
+  if (card.damageAssignment) {
+    card.damageAssignment = null;
+    refreshLocalMarkedDamage();
   }
 }
 
@@ -1597,6 +1982,45 @@ function changeLife(amount) {
     return;
   }
   life.value += amount;
+}
+
+function changePoison(owner, amount) {
+  if (isLiveGame.value) {
+    const player = owner === "local" ? liveOwnPlayer.value : liveOpponent.value;
+    if (player) submitLiveAction({ type: "poison", playerId: player.id, amount });
+    return;
+  }
+  const current = owner === "local" ? poison : opponentPoison;
+  current.value = Math.max(0, current.value + amount);
+}
+
+function advanceLocalStep() {
+  if (localFlow.value.stepIndex >= turnSteps.length - 1) return;
+  const stepIndex = localFlow.value.stepIndex + 1;
+  localFlow.value = {
+    ...localFlow.value,
+    stepIndex,
+    priorityPlayerId: turnSteps[stepIndex].hasPriority ? localFlow.value.activePlayerId : null
+  };
+}
+
+function passLocalPriority() {
+  if (!turnSteps[localFlow.value.stepIndex].hasPriority) return;
+  const nextPriority = localFlow.value.activePlayerId === localFlow.value.priorityPlayerId
+    ? (localFlow.value.activePlayerId === "local" ? "opponent" : "local")
+    : localFlow.value.activePlayerId;
+  localFlow.value = { ...localFlow.value, priorityPlayerId: nextPriority };
+}
+
+function endLocalTurn() {
+  const activePlayerId = localFlow.value.activePlayerId === "local" ? "opponent" : "local";
+  localFlow.value = {
+    activePlayerId,
+    priorityPlayerId: null,
+    turnNumber: localFlow.value.turnNumber + 1,
+    stepIndex: 0
+  };
+  resetLocalCombatDamage();
 }
 
 function toggleTapped(card) {
@@ -1620,8 +2044,18 @@ function toggleFaceDown(card) {
 function changeFace(card, faceIndex) {
   if (!isPlayArea(card.zone)) return;
   if (isLiveGame.value) {
-    if (card.owner === "local") submitLiveAction({ type: "face", gameId: card.gameId, faceIndex });
+    if (card.owner === "local") {
+      delete damageDrafts.value[card.gameId];
+      submitLiveAction({ type: "face", gameId: card.gameId, faceIndex });
+    }
     return;
+  }
+  if (card.faceIndex !== faceIndex) {
+    delete damageDrafts.value[card.gameId];
+    if (card.damageAssignment) {
+      card.damageAssignment = null;
+      refreshLocalMarkedDamage();
+    }
   }
   card.faceIndex = faceIndex;
 }
@@ -1658,9 +2092,7 @@ function changeFormat(nextFormat) {
                 : "Draw and keep your opening hand"
               : liveDisplayFlow.hasPriority
                 ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayPriorityPlayer?.isSelf
-                  ? `Your priority${liveDisplayFlow.priorityDeadlineAt
-                    ? ` · Auto-pass in ${prioritySecondsRemaining}s`
-                    : ""}`
+                  ? `Your priority${liveDisplayFlow.priorityDeadlineAt ? ` · Auto-pass in ${prioritySecondsRemaining}s` : ""}`
                   : `${liveDisplayPriorityPlayer?.username || "Opponent"} has priority${liveDisplayFlow.priorityDeadlineAt
                     ? ` · Auto-pass in ${prioritySecondsRemaining}s`
                     : " · Priority held"}`}`
@@ -1711,6 +2143,20 @@ function changeFormat(nextFormat) {
         </button>
       </div>
     </div>
+    <div v-if="!isLiveGame" class="turn-flow" role="group" aria-label="Local game turn flow">
+      <div class="turn-flow-status" aria-live="polite">
+        <span>TURN {{ localFlow.turnNumber }} · {{ localActivePlayerName }}</span>
+        <div class="turn-flow-status-message">
+          <strong>{{ localDisplayFlow.phase }} · {{ localDisplayFlow.step }} · {{ localDisplayFlow.hasPriority ? `${localPriorityPlayerName} has priority` : "No priority" }}</strong>
+        </div>
+      </div>
+      <div class="turn-flow-actions">
+        <button v-if="localDisplayFlow.hasPriority" type="button" @click="passLocalPriority">Pass priority</button>
+        <button v-if="localFlow.stepIndex < turnSteps.length - 1" type="button" @click="advanceLocalStep">Next step</button>
+        <button type="button" @click="endLocalTurn">End turn</button>
+      </div>
+    </div>
+    <p v-if="combatError" class="combat-error" role="alert">{{ combatError }}</p>
     <div v-if="!isLiveGame" class="history-toolbar" role="group" aria-label="Local game history">
       <button type="button" :disabled="!localUndoAvailable" @click="undoLocalActions()">Undo</button>
       <button type="button" :disabled="!localRedoAvailable" @click="redoLocalAction">Redo</button>
@@ -1830,6 +2276,11 @@ function changeFormat(nextFormat) {
             <div class="opponent-life" :aria-label="multiplayerMode ? 'Opponent life total' : 'Opponent life total unavailable'">
               {{ multiplayerMode ? opponentLife : "—" }} <span>LIFE</span>
             </div>
+            <div class="poison-tracker" aria-label="Opponent poison counters">
+              <button type="button" aria-label="Remove one opponent poison counter" :disabled="opponentPoison === 0 || !canUseLiveGameActions" @click="changePoison('opponent', -1)">−</button>
+              <span>{{ opponentPoison }} POISON</span>
+              <button type="button" aria-label="Add one opponent poison counter" :disabled="!canUseLiveGameActions" @click="changePoison('opponent', 1)">+</button>
+            </div>
           </section>
 
           <section
@@ -1849,7 +2300,7 @@ function changeFormat(nextFormat) {
             <div v-if="zone.cards.length || zone.key === 'opponent-battlefield'" class="opponent-zone-cards">
               <p v-if="zone.key === 'opponent-battlefield' && !zone.cards.length" class="opponent-zone-empty">Drop cards here.</p>
               <div
-                v-for="(entry, index) in zone.entries"
+                v-for="(entry, index) in displayedEntries(zone)"
                 :key="entry.key"
                 class="card-group"
                 :class="{ 'is-card-group': entry.groupId }"
@@ -1867,12 +2318,13 @@ function changeFormat(nextFormat) {
                     'game-card-tapped': card.tapped,
                     'is-group-selected': groupSelection === card.gameId,
                     'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
-                    'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId
+                    'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId,
+                    'is-combat-linked': card.attackTargetId || card.blockedAttackerId
                   }"
-                  :style="entry.groupId ? {
-                    '--stack-index': index,
-                    zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
-                  } : undefined"
+                  :style="{
+                    ...(entry.groupId ? { '--stack-index': index, zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1 } : {}),
+                    ...(isCombatZone(zone.key) && (card.attackTargetId || card.blockedAttackerId) ? combatLinkStyle(card) : {})
+                  }"
                   :draggable="(canUseLiveGameActions || canMoveLiveCardsToGraveyard) && (!multiplayerMode || card.owner === 'local')"
                   @dragstart="startCardDrag(card, $event)"
                   @dragend="clearDraggedCard"
@@ -1896,9 +2348,17 @@ function changeFormat(nextFormat) {
                       <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                     </template>
                   </button>
-                  <span v-if="isPlayArea(card.zone) && card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                    <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
+                  <span v-if="isPlayArea(card.zone) && card.counters.some((counter) => counter.name.toLowerCase() !== 'loyalty') && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                    <span v-for="counter in card.counters.filter((item) => item.name.toLowerCase() !== 'loyalty')" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                      {{ counter.name }}<template v-if="counter.kind !== 'keyword'"> · {{ counter.count }}</template>
+                    </span>
                   </span>
+                  <div v-if="isPlayArea(card.zone) && !card.faceDown && (currentStats(card) || loyaltyCounterCount(card)) && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="game-card-stats">
+                    <span v-if="loyaltyCounterCount(card)" class="loyalty-count" :aria-label="`${loyaltyCounterCount(card)} loyalty counters`">{{ loyaltyCounterCount(card) }}</span>
+                    <span v-if="currentStats(card)" class="power-toughness">{{ currentStats(card) }}</span>
+                  </div>
+                  <span v-if="!card.faceDown && card.markedDamage" class="damage-chip">{{ card.markedDamage }} damage</span>
+                  <span v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip">{{ combatRoleLabel(card) }}</span>
                   <button
                     v-if="isFaceDownZone(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                     class="face-down-toggle"
@@ -1910,11 +2370,46 @@ function changeFormat(nextFormat) {
                   >
                     {{ card.faceDown ? "↑" : "↓" }}
                   </button>
-                  <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
+                  <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
-                    <button v-if="isPlayArea(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
-                      {{ card.tapped ? "Untap" : "Tap" }}
-                    </button>
+                    <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
+                    <select
+                      v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)"
+                      :id="`attack-target-${card.gameId}`"
+                      :value="card.attackTargetId || ''"
+                      :disabled="!canUseLiveGameActions"
+                      @change="setCombatTarget(card, $event.target.value); closeCardActionMenu($event)"
+                    >
+                      <option value="">Choose a target…</option>
+                      <option v-for="target in attackTargetOptions(card)" :key="target.id" :value="target.id">{{ target.label }}</option>
+                    </select>
+                    <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner !== sideOfCard(card)" :for="`block-attacker-${card.gameId}`">Attackers to block…</label>
+                    <select
+                      v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner !== sideOfCard(card)"
+                      :id="`block-attacker-${card.gameId}`"
+                      :value="card.blockedAttackerId || ''"
+                      :disabled="!canUseLiveGameActions"
+                      @change="setCombatBlock(card, $event.target.value); closeCardActionMenu($event)"
+                    >
+                      <option value="">Choose an attacker…</option>
+                      <option v-for="attacker in combatAttackersFor(card)" :key="attacker.gameId" :value="attacker.gameId">{{ attacker.name }}</option>
+                    </select>
+                    <div v-if="isCombatZone(card.zone) && card.attackTargetId" class="combat-assignment">
+                      <span>Attacking {{ attackTargetLabel(card) }}</span>
+                      <span v-if="blockersFor(card).length">Blocked by {{ blockersFor(card).map((blocker) => blocker.name).join(', ') }}</span>
+                      <div class="damage-allocation">
+                        <div v-for="blocker in blockersFor(card)" :key="blocker.gameId" class="damage-row">
+                          <label :for="`damage-${card.gameId}-${blocker.gameId}`">{{ blocker.name }}</label>
+                          <input :id="`damage-${card.gameId}-${blocker.gameId}`" v-model.number="damageDraftFor(card).blockers[blocker.gameId]" type="number" min="0" step="1" :aria-label="`Damage assigned to ${blocker.name}`" :disabled="!canUseLiveGameActions" />
+                        </div>
+                        <div class="damage-row">
+                          <label :for="`target-damage-${card.gameId}`">Damage to {{ attackTargetLabel(card) }}</label>
+                          <input :id="`target-damage-${card.gameId}`" v-model.number="damageDraftFor(card).targetAmount" type="number" min="0" step="1" :disabled="!canUseLiveGameActions" />
+                        </div>
+                        <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="applyCombatDamage(card)">Apply assignment</button>
+                      </div>
+                      <span v-if="card.damageAssignment">Applied: {{ card.damageAssignment.targetAmount }} to {{ attackTargetLabel(card) }}</span>
+                    </div>
                     <button
                       v-if="isFaceDownZone(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
                       class="tap-button"
@@ -1945,12 +2440,29 @@ function changeFormat(nextFormat) {
                       </option>
                     </select>
                     <form v-if="isPlayArea(card.zone)" class="counter-form" @submit.prevent="addCounter(card)">
-                      <label :for="`counter-${card.gameId}`">Add a counter</label>
+                      <label :for="`counter-${card.gameId}`">Counter type</label>
                       <div>
-                        <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
-                        <button type="submit" :disabled="!canUseLiveGameActions">Add</button>
+                        <select :id="`counter-${card.gameId}`" v-model="card.counterDraft" aria-label="Counter type" :disabled="!canUseLiveGameActions" @change="card.counterNameDraft = ''">
+                          <option v-for="counterType in cardCounterTypes" :key="counterType.value" :value="counterType.value">{{ counterType.label }}</option>
+                        </select>
+                        <button type="submit" :disabled="!canUseLiveGameActions || !counterNameFor(card)">Add</button>
                       </div>
+                      <input
+                        v-if="['Keyword', 'Custom'].includes(card.counterDraft)"
+                        v-model.trim="card.counterNameDraft"
+                        type="text"
+                        :maxlength="card.counterDraft === 'Keyword' ? 56 : 64"
+                        :aria-label="card.counterDraft === 'Keyword' ? 'Keyword counter name' : 'Custom counter name'"
+                        :placeholder="card.counterDraft === 'Keyword' ? 'Keyword (e.g. flying)' : 'Custom (e.g. +2/+1)'"
+                      />
                     </form>
+                    <div v-if="isPlayArea(card.zone) && card.counters.length" class="counter-list">
+                      <div v-for="counter in card.counters" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                        <span>{{ counter.name }}<template v-if="counter.kind !== 'keyword'">: {{ counter.count }}</template></span>
+                        <button type="button" :disabled="!canUseLiveGameActions" :aria-label="`Remove one ${counter.name} counter`" @click="changeCounter(card, counter, -1)">−</button>
+                        <button type="button" :disabled="!canUseLiveGameActions" :aria-label="`Add one ${counter.name} counter`" @click="changeCounter(card, counter, 1)">+</button>
+                      </div>
+                    </div>
                   </details>
                 </article>
               </div>
@@ -1989,6 +2501,11 @@ function changeFormat(nextFormat) {
             <button type="button" aria-label="Lose one life" :disabled="!canUseLiveGameActions" @click="changeLife(-1)">−</button>
             <div><strong>{{ life }}</strong><span>LIFE</span></div>
             <button type="button" aria-label="Gain one life" :disabled="!canUseLiveGameActions" @click="changeLife(1)">+</button>
+          </div>
+          <div class="poison-tracker" aria-label="Your poison counters">
+            <button type="button" aria-label="Remove one poison counter" :disabled="!canUseLiveGameActions || poison === 0" @click="changePoison('local', -1)">−</button>
+            <span>{{ poison }} POISON</span>
+            <button type="button" aria-label="Add one poison counter" :disabled="!canUseLiveGameActions" @click="changePoison('local', 1)">+</button>
           </div>
         </div>
 
@@ -2044,7 +2561,7 @@ function changeFormat(nextFormat) {
           <div v-else-if="zone.cards.length || zone.key === 'battlefield'" class="zone-cards">
             <p v-if="zone.key === 'battlefield' && !zone.cards.length" class="zone-empty">Drop cards here.</p>
             <div
-              v-for="(entry, index) in zone.entries"
+              v-for="(entry, index) in displayedEntries(zone)"
               :key="entry.key"
               class="card-group"
               :class="{ 'is-card-group': entry.groupId }"
@@ -2062,12 +2579,13 @@ function changeFormat(nextFormat) {
                   'game-card-tapped': card.tapped,
                   'is-group-selected': groupSelection === card.gameId,
                   'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
-                  'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId
+                  'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId,
+                  'is-combat-linked': card.attackTargetId || card.blockedAttackerId
                 }"
-                :style="entry.groupId ? {
-                  '--stack-index': index,
-                  zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1
-                } : undefined"
+                :style="{
+                  ...(entry.groupId ? { '--stack-index': index, zIndex: card.gameId === entry.mainCard.gameId ? entry.cards.length : index + 1 } : {}),
+                  ...(isCombatZone(zone.key) && (card.attackTargetId || card.blockedAttackerId) ? combatLinkStyle(card) : {})
+                }"
                 :draggable="(canUseLiveGameActions || canMoveLiveCardsToGraveyard) && (!multiplayerMode || card.owner === 'local')"
                 @dragstart="startCardDrag(card, $event)"
                 @dragend="clearDraggedCard"
@@ -2091,9 +2609,17 @@ function changeFormat(nextFormat) {
                     <span v-if="!entry.groupId || card.gameId === entry.mainCard.gameId" class="game-card-name">{{ displayedFace(card).name || card.name }}</span>
                   </template>
                 </button>
-                <span v-if="isPlayArea(card.zone) && card.counters.length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                  <span v-for="counter in card.counters" :key="counter.name">{{ counter.name }} · {{ counter.count }}</span>
+                <span v-if="isPlayArea(card.zone) && card.counters.some((counter) => counter.name.toLowerCase() !== 'loyalty') && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
+                  <span v-for="counter in card.counters.filter((item) => item.name.toLowerCase() !== 'loyalty')" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                    {{ counter.name }}<template v-if="counter.kind !== 'keyword'"> · {{ counter.count }}</template>
+                  </span>
                 </span>
+                <div v-if="isPlayArea(card.zone) && !card.faceDown && (currentStats(card) || loyaltyCounterCount(card)) && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="game-card-stats">
+                  <span v-if="loyaltyCounterCount(card)" class="loyalty-count" :aria-label="`${loyaltyCounterCount(card)} loyalty counters`">{{ loyaltyCounterCount(card) }}</span>
+                  <span v-if="currentStats(card)" class="power-toughness">{{ currentStats(card) }}</span>
+                </div>
+                <span v-if="!card.faceDown && card.markedDamage" class="damage-chip">{{ card.markedDamage }} damage</span>
+                <span v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip">{{ combatRoleLabel(card) }}</span>
                 <button
                   v-if="isFaceDownZone(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                   class="face-down-toggle"
@@ -2105,11 +2631,46 @@ function changeFormat(nextFormat) {
                 >
                   {{ card.faceDown ? "↑" : "↓" }}
                 </button>
-                <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" @click="closeCardActionMenu">
+                <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
-                  <button v-if="isPlayArea(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="toggleTapped(card)">
-                    {{ card.tapped ? "Untap" : "Tap" }}
-                  </button>
+                  <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
+                  <select
+                    v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)"
+                    :id="`attack-target-${card.gameId}`"
+                    :value="card.attackTargetId || ''"
+                    :disabled="!canUseLiveGameActions"
+                    @change="setCombatTarget(card, $event.target.value); closeCardActionMenu($event)"
+                  >
+                    <option value="">Choose a target…</option>
+                    <option v-for="target in attackTargetOptions(card)" :key="target.id" :value="target.id">{{ target.label }}</option>
+                  </select>
+                  <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner !== sideOfCard(card)" :for="`block-attacker-${card.gameId}`">Attackers to block…</label>
+                  <select
+                    v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner !== sideOfCard(card)"
+                    :id="`block-attacker-${card.gameId}`"
+                    :value="card.blockedAttackerId || ''"
+                    :disabled="!canUseLiveGameActions"
+                    @change="setCombatBlock(card, $event.target.value); closeCardActionMenu($event)"
+                  >
+                    <option value="">Choose an attacker…</option>
+                    <option v-for="attacker in combatAttackersFor(card)" :key="attacker.gameId" :value="attacker.gameId">{{ attacker.name }}</option>
+                  </select>
+                  <div v-if="isCombatZone(card.zone) && card.attackTargetId" class="combat-assignment">
+                    <span>Attacking {{ attackTargetLabel(card) }}</span>
+                    <span v-if="blockersFor(card).length">Blocked by {{ blockersFor(card).map((blocker) => blocker.name).join(', ') }}</span>
+                    <div class="damage-allocation">
+                      <div v-for="blocker in blockersFor(card)" :key="blocker.gameId" class="damage-row">
+                        <label :for="`damage-${card.gameId}-${blocker.gameId}`">{{ blocker.name }}</label>
+                        <input :id="`damage-${card.gameId}-${blocker.gameId}`" v-model.number="damageDraftFor(card).blockers[blocker.gameId]" type="number" min="0" step="1" :aria-label="`Damage assigned to ${blocker.name}`" :disabled="!canUseLiveGameActions" />
+                      </div>
+                      <div class="damage-row">
+                        <label :for="`target-damage-${card.gameId}`">Damage to {{ attackTargetLabel(card) }}</label>
+                        <input :id="`target-damage-${card.gameId}`" v-model.number="damageDraftFor(card).targetAmount" type="number" min="0" step="1" :disabled="!canUseLiveGameActions" />
+                      </div>
+                      <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="applyCombatDamage(card)">Apply assignment</button>
+                    </div>
+                    <span v-if="card.damageAssignment">Applied: {{ card.damageAssignment.targetAmount }} to {{ attackTargetLabel(card) }}</span>
+                  </div>
                   <button
                     v-if="isFaceDownZone(card.zone) && entry.groupId && card.gameId !== entry.mainCard.gameId"
                     class="tap-button"
@@ -2140,15 +2701,25 @@ function changeFormat(nextFormat) {
                     </option>
                   </select>
                   <form v-if="isPlayArea(card.zone)" class="counter-form" @submit.prevent="addCounter(card)">
-                    <label :for="`counter-${card.gameId}`">Add a counter</label>
+                    <label :for="`counter-${card.gameId}`">Counter type</label>
                     <div>
-                      <input :id="`counter-${card.gameId}`" v-model="card.counterDraft" maxlength="40" aria-label="Counter name" :disabled="!canUseLiveGameActions" />
-                      <button type="submit" :disabled="!canUseLiveGameActions">Add</button>
+                      <select :id="`counter-${card.gameId}`" v-model="card.counterDraft" aria-label="Counter type" :disabled="!canUseLiveGameActions" @change="card.counterNameDraft = ''">
+                        <option v-for="counterType in cardCounterTypes" :key="counterType.value" :value="counterType.value">{{ counterType.label }}</option>
+                      </select>
+                      <button type="submit" :disabled="!canUseLiveGameActions || !counterNameFor(card)">Add</button>
                     </div>
+                    <input
+                      v-if="['Keyword', 'Custom'].includes(card.counterDraft)"
+                      v-model.trim="card.counterNameDraft"
+                      type="text"
+                      :maxlength="card.counterDraft === 'Keyword' ? 56 : 64"
+                      :aria-label="card.counterDraft === 'Keyword' ? 'Keyword counter name' : 'Custom counter name'"
+                      :placeholder="card.counterDraft === 'Keyword' ? 'Keyword (e.g. flying)' : 'Custom (e.g. +2/+1)'"
+                    />
                   </form>
                   <div v-if="isPlayArea(card.zone) && card.counters.length" class="counter-list">
-                    <div v-for="counter in card.counters" :key="counter.name">
-                      <span>{{ counter.name }}: {{ counter.count }}</span>
+                    <div v-for="counter in card.counters" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                      <span>{{ counter.name }}<template v-if="counter.kind !== 'keyword'">: {{ counter.count }}</template></span>
                       <button type="button" :disabled="!canUseLiveGameActions" :aria-label="`Remove one ${counter.name} counter`" @click="changeCounter(card, counter, -1)">−</button>
                       <button type="button" :disabled="!canUseLiveGameActions" :aria-label="`Add one ${counter.name} counter`" @click="changeCounter(card, counter, 1)">+</button>
                     </div>
@@ -2189,7 +2760,7 @@ function changeFormat(nextFormat) {
         </section>
       </section>
 
-      <div class="combat-drop-target" role="region" aria-label="Combat drop zone" @dragover.prevent @drop.prevent="dropOnCombat($event)">
+      <div class="combat-drop-target" :class="{ 'is-active': draggedCardId }" role="region" aria-label="Combat drop zone" @dragover.prevent @drop.prevent="dropOnCombat($event)">
         <span>Combat</span>
       </div>
     </main>

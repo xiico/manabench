@@ -11,6 +11,8 @@ test("normalizes Scryfall metadata used by search and shared deck refresh", () =
     colors: ["G"],
     color_identity: ["G"],
     type_line: "Creature — Elf",
+    power: "3",
+    toughness: "1",
     oracle_text: "Sample rules text.",
     image_uris: { normal: "https://cards.example/creature.jpg" }
   });
@@ -21,6 +23,8 @@ test("normalizes Scryfall metadata used by search and shared deck refresh", () =
   assert.deepEqual(card.colors, ["G"]);
   assert.deepEqual(card.color_identity, ["G"]);
   assert.equal(card.type_line, "Creature — Elf");
+  assert.equal(card.power, "3");
+  assert.equal(card.toughness, "1");
   assert.equal(card.oracleText, "Sample rules text.");
   assert.equal(card.imageUrl, "https://cards.example/creature.jpg");
 });
@@ -36,6 +40,8 @@ test("normalizes face-level data when the card has multiple faces", () => {
         name: "Day",
         mana_cost: "{2}{G}",
         type_line: "Creature — Human",
+        power: "2",
+        toughness: "3",
         oracle_text: "Front text.",
         colors: ["G"],
         image_uris: { normal: "https://cards.example/day.jpg" }
@@ -43,6 +49,8 @@ test("normalizes face-level data when the card has multiple faces", () => {
       {
         name: "Night",
         type_line: "Creature — Werewolf",
+        power: "3",
+        toughness: "3",
         oracle_text: "Back text.",
         colors: ["G"],
         image_uris: { normal: "https://cards.example/night.jpg" }
@@ -55,4 +63,7 @@ test("normalizes face-level data when the card has multiple faces", () => {
   assert.equal(card.imageUrl, "https://cards.example/day.jpg");
   assert.equal(card.oracleText, "Front text.\n\nBack text.");
   assert.equal(card.faces.length, 2);
+  assert.equal(card.power, "2");
+  assert.equal(card.toughness, "3");
+  assert.equal(card.faces[1].power, "3");
 });

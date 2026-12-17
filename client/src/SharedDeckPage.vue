@@ -93,7 +93,8 @@ function cardType(card) {
 function cardNeedsMetadata(card) {
   return !card.name || !card.imageUrl || !card.typeLine || typeof card.manaCost !== "string" ||
     !Number.isFinite(card.manaValue) || !Array.isArray(card.colors) || !Array.isArray(card.colorIdentity) ||
-    typeof card.oracleText !== "string" || !Array.isArray(card.faces);
+    typeof card.oracleText !== "string" || !Array.isArray(card.faces) ||
+    (isCreature(card) && (typeof card.power !== "string" || typeof card.toughness !== "string"));
 }
 
 function curveValue(label) {

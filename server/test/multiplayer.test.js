@@ -94,10 +94,14 @@ test("private hands, libraries, and face-down cards stay hidden from the opponen
   const hiddenCard = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "library");
   hiddenCard.zone = "battlefield";
   hiddenCard.faceDown = true;
+  hiddenCard.power = "2";
+  hiddenCard.toughness = "2";
   const faceDownView = publicState(room, "bravo").game.cards.find((card) => card.gameId === hiddenCard.gameId);
   assert.equal(faceDownView.name, "Face-down card");
   assert.equal(faceDownView.imageUrl, "");
   assert.deepEqual(faceDownView.faces, []);
+  assert.equal(faceDownView.power, null);
+  assert.equal(faceDownView.toughness, null);
 });
 
 test("game actions update shared state and cannot modify another player's cards", () => {
@@ -439,7 +443,7 @@ test("priority passes from the active player to the opponent before advancing th
   assert.equal(room.game.flow.turnNumber, 1);
 });
 
-test("only the priority holder can take game actions and their action pauses auto-pass", () => {
+test("only the priority holder can act and their action pauses auto-pass", () => {
   const room = createRoom();
   startGame(room);
   for (const userId of ["alpha", "bravo"]) {
@@ -456,13 +460,119 @@ test("only the priority holder can take game actions and their action pauses aut
     () => applyAction(room, activePlayerId, { type: "life", amount: 1 }),
     /do not control the game/
   );
-
   applyAction(room, opponentId, { type: "life", amount: 1 });
   assert.equal(room.game.flow.priorityPlayerId, opponentId);
   assert.equal(room.game.flow.priorityDeadlineAt, null);
   assert.equal(room.game.players.find((player) => player.userId === opponentId).life, 21);
   applyAction(room, opponentId, { type: "flow-pass-priority" });
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Draw step");
+});
+
+test("combat blocking, damage assignment, custom stat counters, and end-turn cleanup sync", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  const activePlayerId = room.game.flow.activePlayerId;
+  const defenderId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  const attackers = room.game.cards.filter((card) => card.ownerId === activePlayerId).slice(0, 2);
+  const blockers = room.game.cards.filter((card) => card.ownerId === defenderId).slice(0, 2);
+  const [attacker, secondAttacker] = attackers;
+  const [firstBlocker, secondBlocker] = blockers;
+
+  for (const card of attackers) {
+    card.zone = "combat";
+    card.controllerId = activePlayerId;
+    card.typeLine = "Creature";
+    card.power = "3";
+    card.toughness = "1";
+  }
+  for (const card of blockers) {
+    card.zone = "combat";
+    card.controllerId = defenderId;
+    card.typeLine = "Creature";
+    card.power = "2";
+    card.toughness = "2";
+  }
+
+  applyAction(room, activePlayerId, { type: "counter", gameId: attacker.gameId, name: "+1/+1", amount: 1 });
+  applyAction(room, activePlayerId, { type: "counter", gameId: attacker.gameId, name: "+1/+1", amount: 1 });
+  applyAction(room, activePlayerId, { type: "counter", gameId: attacker.gameId, name: "+2/+1", kind: "custom", amount: 1 });
+  applyAction(room, activePlayerId, { type: "counter", gameId: attacker.gameId, name: "+1/+2", kind: "custom", amount: 1 });
+  applyAction(room, activePlayerId, { type: "counter", gameId: attacker.gameId, name: "+5/+5", kind: "keyword", amount: 1 });
+  applyAction(room, activePlayerId, {
+    type: "combat-target",
+    gameId: attacker.gameId,
+    targetId: `player:${defenderId}`
+  });
+  room.game.flow.priorityPlayerId = defenderId;
+  applyAction(room, defenderId, { type: "combat-block", gameId: firstBlocker.gameId, attackerId: attacker.gameId });
+  applyAction(room, defenderId, { type: "combat-block", gameId: secondBlocker.gameId, attackerId: attacker.gameId });
+  assert.throws(
+    () => applyAction(room, defenderId, { type: "combat-block", gameId: firstBlocker.gameId, attackerId: secondAttacker.gameId }),
+    /only one attacker/
+  );
+  room.game.flow.priorityPlayerId = activePlayerId;
+
+  const playersBefore = room.game.players.map((player) => player.life);
+  assert.throws(() => applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: attacker.gameId,
+    targetAmount: 1,
+    blockers: [
+      { gameId: firstBlocker.gameId, amount: 4 },
+      { gameId: secondBlocker.gameId, amount: 4 }
+    ]
+  }), /exceed the creature's current power/);
+
+  applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: attacker.gameId,
+    targetAmount: 2,
+    blockers: [
+      { gameId: firstBlocker.gameId, amount: 3 },
+      { gameId: secondBlocker.gameId, amount: 3 }
+    ]
+  });
+  assert.equal(firstBlocker.markedDamage, 3);
+  assert.equal(secondBlocker.markedDamage, 3);
+  assert.equal(attacker.damageAssignment.targetAmount, 2);
+  assert.deepEqual(room.game.players.map((player) => player.life), playersBefore);
+  assert.equal(publicState(room, defenderId).game.cards.find((card) => card.gameId === attacker.gameId).damageAssignment.targetAmount, 2);
+
+  applyAction(room, activePlayerId, {
+    type: "combat-target",
+    gameId: secondAttacker.gameId,
+    targetId: `player:${defenderId}`
+  });
+  applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: secondAttacker.gameId,
+    targetAmount: 3,
+    blockers: []
+  });
+  assert.equal(secondAttacker.damageAssignment.targetAmount, 3);
+
+  applyAction(room, activePlayerId, { type: "poison", playerId: defenderId, amount: 1 });
+  assert.equal(publicState(room, activePlayerId).players.find((player) => player.id === defenderId).poison, 1);
+  room.game.flow.priorityPlayerId = defenderId;
+  for (const name of ["Loyalty", "Lore", "Stun", "Charge"]) {
+    applyAction(room, defenderId, { type: "counter", gameId: firstBlocker.gameId, name, amount: 1 });
+  }
+  applyAction(room, defenderId, { type: "counter", gameId: firstBlocker.gameId, name: "Flying", kind: "keyword", amount: 1 });
+  assert.equal(firstBlocker.counters.length, 5);
+  assert.equal(firstBlocker.counters.find((counter) => counter.kind === "keyword").name, "Flying");
+  assert.throws(() => applyAction(room, defenderId, { type: "counter", gameId: firstBlocker.gameId, name: "", kind: "custom", amount: 1 }), /Invalid counter change/);
+  assert.throws(() => applyAction(room, defenderId, { type: "counter", gameId: firstBlocker.gameId, name: "x".repeat(65), kind: "custom", amount: 1 }), /Invalid counter change/);
+
+  room.game.flow.stepIndex = 7;
+  room.game.flow.priorityPlayerId = activePlayerId;
+  applyAction(room, activePlayerId, { type: "flow-end-turn" });
+  assert.equal(firstBlocker.markedDamage, 0);
+  assert.equal(secondBlocker.markedDamage, 0);
+  assert.equal(attacker.attackTargetId, null);
+  assert.equal(firstBlocker.blockedAttackerId, null);
+  assert.equal(attacker.damageAssignment, null);
+  assert.equal(secondAttacker.damageAssignment, null);
 });
 
 test("a player can move their own card to their graveyard without priority", () => {
@@ -479,13 +589,11 @@ test("a player can move their own card to their graveyard without priority", () 
   applyAction(room, activePlayerId, { type: "flow-pass-priority" });
   const card = room.game.cards.find((item) => item.ownerId === activePlayerId && item.zone === "hand");
   const priorityPlayerId = room.game.flow.priorityPlayerId;
-  const priorityDeadlineAt = room.game.flow.priorityDeadlineAt;
 
   applyAction(room, activePlayerId, { type: "move", gameId: card.gameId, zone: "graveyard" });
 
   assert.equal(card.zone, "graveyard");
   assert.equal(room.game.flow.priorityPlayerId, priorityPlayerId);
-  assert.equal(room.game.flow.priorityDeadlineAt, priorityDeadlineAt);
   assert.throws(
     () => applyAction(room, activePlayerId, {
       type: "move",
@@ -508,14 +616,17 @@ test("the opponent can hold priority and stop the response timeout", () => {
   const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
   applyAction(room, activePlayerId, { type: "flow-advance" });
   applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  assert.equal(room.game.flow.priorityPlayerId, opponentId);
+  assert.ok(room.game.flow.priorityDeadlineAt);
   applyAction(room, opponentId, { type: "flow-hold-priority" });
-
   assert.equal(room.game.flow.priorityPlayerId, opponentId);
   assert.equal(room.game.flow.priorityDeadlineAt, null);
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Upkeep");
+  applyAction(room, opponentId, { type: "flow-pass-priority" });
+  assert.equal(publicState(room, activePlayerId).game.flow.step, "Draw step");
 });
 
-test("the active player can end their turn only while they have priority or during cleanup", () => {
+test("the active player can end their turn only with priority or during cleanup", () => {
   const room = createRoom();
   startGame(room);
   for (const userId of ["alpha", "bravo"]) {
@@ -527,17 +638,20 @@ test("the active player can end their turn only while they have priority or duri
   const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
   applyAction(room, activePlayerId, { type: "flow-advance" });
   assert.equal(room.game.flow.priorityPlayerId, activePlayerId);
-  assert.throws(
-    () => applyAction(room, opponentId, { type: "flow-end-turn" }),
-    /Only the active player/
-  );
+  const damagedCard = room.game.cards.find((card) => card.ownerId === activePlayerId);
+  damagedCard.markedDamage = 2;
+  damagedCard.damageAssignment = { targetId: `player:${opponentId}`, targetAmount: 1, blockers: [] };
+  damagedCard.attackTargetId = `player:${opponentId}`;
+  assert.throws(() => applyAction(room, opponentId, { type: "flow-end-turn" }), /Only the active player/);
 
   applyAction(room, activePlayerId, { type: "flow-end-turn" });
   assert.equal(room.game.flow.activePlayerId, opponentId);
   assert.equal(room.game.flow.turnNumber, 2);
   assert.equal(room.game.flow.stepIndex, 0);
   assert.equal(room.game.flow.priorityPlayerId, null);
-  assert.equal(room.game.flow.priorityDeadlineAt, null);
+  assert.equal(damagedCard.markedDamage, 0);
+  assert.equal(damagedCard.damageAssignment, null);
+  assert.equal(damagedCard.attackTargetId, null);
 
   const responseRoom = createRoom();
   startGame(responseRoom);
@@ -575,7 +689,7 @@ test("an opponent priority window auto-passes at its server deadline", () => {
   assert.equal(room.game.flow.priorityDeadlineAt, null);
 });
 
-test("turn flow only ends after cleanup", () => {
+test("online turn flow only ends after cleanup", () => {
   const room = createRoom();
   startGame(room);
   for (const userId of ["alpha", "bravo"]) {

@@ -15,6 +15,8 @@ const playableZones = new Set(["hand", "battlefield", "combat", "graveyard", "ex
 const cardAttributeZones = new Set(["battlefield", "combat"]);
 const faceDownZones = new Set(["hand", "battlefield", "combat", "exile"]);
 const concealedZones = new Set(["hand", "exile"]);
+const cardCounterTypes = new Set(["+1/+1", "-1/-1", "Loyalty", "Lore", "Stun", "Charge"]);
+const counterKinds = new Set(["standard", "keyword", "custom"]);
 const flowSteps = [
   { phase: "Beginning", step: "Untap step", hasPriority: false },
   { phase: "Beginning", step: "Upkeep", hasPriority: true },
@@ -32,13 +34,24 @@ const flowSteps = [
 
 class MultiplayerError extends Error {}
 
+function isValidCounterName(name, kind) {
+  if (!counterKinds.has(kind)) return false;
+  if (kind === "standard") return cardCounterTypes.has(name);
+  return typeof name === "string" && name.length > 0 && name.length <= 64 &&
+    name.trim() === name && !/[\u0000-\u001f\u007f]/.test(name);
+}
+
 function cloneGameState(game) {
   return {
     ...game,
     players: game.players.map((player) => ({ ...player, library: [...player.library] })),
     cards: game.cards.map((card) => ({
       ...card,
-      counters: (card.counters || []).map((counter) => ({ ...counter }))
+      counters: (card.counters || []).map((counter) => ({ ...counter })),
+      damageAssignment: card.damageAssignment ? {
+        ...card.damageAssignment,
+        blockers: card.damageAssignment.blockers.map((assignment) => ({ ...assignment }))
+      } : null
     })),
     flow: { ...game.flow }
   };
@@ -91,6 +104,11 @@ function makeCard(card, ownerId, zone) {
     tapped: false,
     counters: [],
     counterDraft: "+1/+1",
+    counterNameDraft: "",
+    attackTargetId: null,
+    blockedAttackerId: null,
+    damageAssignment: null,
+    markedDamage: 0,
     groupId: null,
     groupOrder: null,
     position: null,
@@ -104,6 +122,7 @@ function startGame(room) {
     username: player.username,
     deckName: player.deck.name,
     life: 20,
+    poison: 0,
     library: [],
     openingHandDrawn: false,
     mulliganCount: 0,
@@ -213,6 +232,7 @@ function publicGameSnapshot(room, game, viewerId) {
       connected: Boolean(player.socketId),
       deckName: player.deck?.name || "",
       life: state?.life ?? 20,
+      poison: state?.poison ?? 0,
       libraryCount: state?.library.length ?? 0,
       handCount: game?.cards.filter((card) => card.ownerId === player.userId && card.zone === "hand").length ?? 0,
       openingHandDrawn: player.userId === viewerId && Boolean(state?.openingHandDrawn),
@@ -243,8 +263,15 @@ function publicGameSnapshot(room, game, viewerId) {
         faceIndex: hidden ? 0 : card.faceIndex,
         faceDown: card.faceDown,
         tapped: card.tapped,
-        counters: card.counters,
-        counterDraft: card.counterDraft,
+        counters: hidden ? [] : card.counters,
+        counterDraft: isMine ? card.counterDraft : "",
+        counterNameDraft: isMine ? card.counterNameDraft : "",
+        power: hidden ? null : card.power ?? null,
+        toughness: hidden ? null : card.toughness ?? null,
+        attackTargetId: hidden ? null : card.attackTargetId || null,
+        blockedAttackerId: hidden ? null : card.blockedAttackerId || null,
+        damageAssignment: hidden ? null : card.damageAssignment || null,
+        markedDamage: hidden ? 0 : card.markedDamage || 0,
         groupId: card.groupId,
         groupOrder: card.groupOrder,
         position: card.position || null
@@ -317,6 +344,61 @@ function getUndoPreview(room, userId, actionCount) {
 
 function findCard(game, gameId) {
   return game.cards.find((card) => card.gameId === gameId);
+}
+
+function currentPower(card) {
+  const printedPower = card.power;
+  if (printedPower === null || printedPower === undefined || !/^-?\d+$/.test(String(printedPower))) {
+    return null;
+  }
+  const powerModifier = (card.counters || []).reduce((total, counter) => {
+    if (counter.kind === "keyword") return total;
+    const match = /^([+-]?\d+)\/([+-]?\d+)$/.exec(counter.name || "");
+    return match ? total + Number(match[1]) * counter.count : total;
+  }, 0);
+  return Number(printedPower) + powerModifier;
+}
+
+function refreshMarkedDamage(game) {
+  for (const card of game.cards) card.markedDamage = 0;
+  for (const attacker of game.cards) {
+    for (const assignment of attacker.damageAssignment?.blockers || []) {
+      const blocker = findCard(game, assignment.gameId);
+      if (blocker) blocker.markedDamage += assignment.amount;
+    }
+  }
+}
+
+function clearCombatLinksForCard(game, card) {
+  if (card.blockedAttackerId) {
+    const attacker = findCard(game, card.blockedAttackerId);
+    if (attacker) attacker.damageAssignment = null;
+  }
+  for (const other of game.cards) {
+    if (other.gameId === card.gameId) continue;
+    if (other.blockedAttackerId === card.gameId) {
+      other.blockedAttackerId = null;
+      other.markedDamage = 0;
+    }
+    if (other.attackTargetId === card.gameId) {
+      other.attackTargetId = null;
+      other.damageAssignment = null;
+    }
+  }
+  card.attackTargetId = null;
+  card.blockedAttackerId = null;
+  card.damageAssignment = null;
+  card.markedDamage = 0;
+  refreshMarkedDamage(game);
+}
+
+function resetCombatDamage(game) {
+  for (const card of game.cards) {
+    card.attackTargetId = null;
+    card.blockedAttackerId = null;
+    card.damageAssignment = null;
+    card.markedDamage = 0;
+  }
 }
 
 function peekLibrary(room, userId, action, count) {
@@ -446,6 +528,8 @@ function normalizeTokenData(token) {
     typeof token.imageUrl !== "string" || token.imageUrl.length > 2048 || !isScryfallImageUrl(token.imageUrl) ||
     typeof token.typeLine !== "string" || token.typeLine.length > 200 ||
     typeof token.oracleText !== "string" || token.oracleText.length > 4000 ||
+    (token.power !== null && token.power !== undefined && (typeof token.power !== "string" || token.power.length > 20)) ||
+    (token.toughness !== null && token.toughness !== undefined && (typeof token.toughness !== "string" || token.toughness.length > 20)) ||
     !Array.isArray(token.faces) || token.faces.length > 2) {
     throw new Error("Invalid token data.");
   }
@@ -454,6 +538,8 @@ function normalizeTokenData(token) {
     if (!face || typeof face !== "object" || typeof face.name !== "string" ||
       face.name.length > 100 || typeof face.typeLine !== "string" || face.typeLine.length > 200 ||
       typeof face.oracleText !== "string" || face.oracleText.length > 4000 ||
+      (face.power !== null && face.power !== undefined && (typeof face.power !== "string" || face.power.length > 20)) ||
+      (face.toughness !== null && face.toughness !== undefined && (typeof face.toughness !== "string" || face.toughness.length > 20)) ||
       typeof face.imageUrl !== "string" || face.imageUrl.length > 2048 || !isScryfallImageUrl(face.imageUrl)) {
       throw new Error("Invalid token data.");
     }
@@ -461,7 +547,9 @@ function normalizeTokenData(token) {
       name: face.name,
       typeLine: face.typeLine,
       oracleText: face.oracleText,
-      imageUrl: face.imageUrl
+      imageUrl: face.imageUrl,
+      power: face.power ?? null,
+      toughness: face.toughness ?? null
     };
   });
 
@@ -471,6 +559,8 @@ function normalizeTokenData(token) {
     imageUrl: token.imageUrl,
     typeLine: token.typeLine,
     oracleText: token.oracleText,
+    power: token.power ?? null,
+    toughness: token.toughness ?? null,
     faces
   };
 }
@@ -576,6 +666,7 @@ function applyAction(room, userId, action) {
       game.flow.activePlayerId = nextPlayer.userId;
       game.flow.turnNumber += 1;
       setFlowStep(game, 0);
+      resetCombatDamage(game);
       break;
     }
     case "draw":
@@ -628,6 +719,14 @@ function applyAction(room, userId, action) {
       player.life += action.amount;
       break;
     }
+    case "poison": {
+      const target = action.playerId ? playerState(room, action.playerId) : player;
+      if (!target || ![-1, 1].includes(action.amount) || target.poison + action.amount < 0) {
+        throw new Error("Invalid poison counter change.");
+      }
+      target.poison += action.amount;
+      break;
+    }
     case "format":
       throw new Error("The game format cannot be changed after room creation.");
     case "create-token": {
@@ -646,6 +745,11 @@ function applyAction(room, userId, action) {
           tapped: false,
           counters: [],
           counterDraft: "+1/+1",
+          counterNameDraft: "",
+          attackTargetId: null,
+          blockedAttackerId: null,
+          damageAssignment: null,
+          markedDamage: 0,
           groupId: null,
           groupOrder: null,
           position: null,
@@ -689,6 +793,7 @@ function applyAction(room, userId, action) {
       }
       const destination = opponentBattlefield ? "battlefield" : action.zone;
       for (const member of movingMembers) {
+        if (member.zone !== destination) clearCombatLinksForCard(game, member);
         if (member.isToken && !["battlefield", "combat"].includes(destination)) {
           removeGameCard(game, member);
           continue;
@@ -730,25 +835,124 @@ function applyAction(room, userId, action) {
         throw new Error("Invalid card face.");
       }
       if (!cardAttributeZones.has(card.zone)) throw new Error("Card attributes can only be changed in play areas.");
+      if (card.faceIndex !== action.faceIndex && card.damageAssignment) {
+        card.damageAssignment = null;
+        refreshMarkedDamage(game);
+      }
       card.faceIndex = action.faceIndex;
       break;
     }
     case "counter": {
       const card = findCard(game, action.gameId);
-      if (!card || card.ownerId !== userId || typeof action.name !== "string" ||
-        action.name.trim().length < 1 || action.name.trim().length > 40 ||
+      const kind = action.kind || "standard";
+      if (!card || card.ownerId !== userId || !isValidCounterName(action.name, kind) ||
         ![-1, 1].includes(action.amount)) {
         throw new Error("Invalid counter change.");
       }
       if (!cardAttributeZones.has(card.zone)) throw new Error("Counters can only be changed in play areas.");
-      const name = action.name.trim();
-      const counter = card.counters.find((item) => item.name.toLowerCase() === name.toLowerCase());
+      const name = action.name;
+      const counter = card.counters.find((item) => item.name.toLowerCase() === name.toLowerCase() && (item.kind || "standard") === kind);
       if (counter) {
         counter.count += action.amount;
         if (counter.count <= 0) card.counters = card.counters.filter((item) => item !== counter);
       } else if (action.amount > 0) {
-        card.counters.push({ name, count: 1 });
+        card.counters.push({ name, kind, count: 1 });
       }
+      if (card.damageAssignment) {
+        card.damageAssignment = null;
+        refreshMarkedDamage(game);
+      }
+      break;
+    }
+    case "combat-target": {
+      const attacker = findCard(game, action.gameId);
+      if (!attacker || attacker.ownerId !== userId || attacker.zone !== "combat" ||
+        attacker.controllerId !== game.flow.activePlayerId || userId !== game.flow.activePlayerId ||
+        !/\bCreature\b/i.test(attacker.typeLine || "") || typeof action.targetId !== "string") {
+        throw new Error("Only an active player's attacking creature can choose an attack target.");
+      }
+      if (action.targetId === "") {
+        attacker.attackTargetId = null;
+        attacker.damageAssignment = null;
+        refreshMarkedDamage(game);
+        break;
+      }
+      const opponent = game.players.find((state) => state.userId !== userId);
+      const targetPlayerId = action.targetId.startsWith("player:")
+        ? action.targetId.slice("player:".length)
+        : null;
+      const targetCard = targetPlayerId ? null : findCard(game, action.targetId);
+      const validPlayer = opponent && targetPlayerId === opponent.userId;
+      const validPlaneswalker = targetCard && targetCard.controllerId === opponent?.userId &&
+        ["battlefield", "combat"].includes(targetCard.zone) && /\bPlaneswalker\b/i.test(targetCard.typeLine || "");
+      if (!validPlayer && !validPlaneswalker) throw new Error("Choose an opposing player or planeswalker as the target.");
+      attacker.attackTargetId = action.targetId;
+      attacker.damageAssignment = null;
+      refreshMarkedDamage(game);
+      break;
+    }
+    case "combat-block": {
+      const blocker = findCard(game, action.gameId);
+      const attacker = findCard(game, action.attackerId);
+      if (!blocker || blocker.ownerId !== userId || blocker.zone !== "combat" ||
+        blocker.controllerId === game.flow.activePlayerId || !/\bCreature\b/i.test(blocker.typeLine || "") ||
+        !attacker || attacker.zone !== "combat" || attacker.controllerId !== game.flow.activePlayerId ||
+        !/\bCreature\b/i.test(attacker.typeLine || "") || typeof action.attackerId !== "string") {
+        throw new Error("Choose an attacking creature to block.");
+      }
+      if (blocker.blockedAttackerId && blocker.blockedAttackerId !== attacker.gameId) {
+        throw new Error("A creature can block only one attacker.");
+      }
+      const previousAttacker = findCard(game, blocker.blockedAttackerId);
+      if (previousAttacker && previousAttacker.gameId !== attacker.gameId) previousAttacker.damageAssignment = null;
+      blocker.blockedAttackerId = attacker.gameId;
+      attacker.damageAssignment = null;
+      refreshMarkedDamage(game);
+      break;
+    }
+    case "combat-unblock": {
+      const blocker = findCard(game, action.gameId);
+      if (!blocker || blocker.ownerId !== userId || !blocker.blockedAttackerId) {
+        throw new Error("This creature is not blocking an attacker.");
+      }
+      const attacker = findCard(game, blocker.blockedAttackerId);
+      if (attacker) attacker.damageAssignment = null;
+      blocker.blockedAttackerId = null;
+      refreshMarkedDamage(game);
+      break;
+    }
+    case "combat-damage": {
+      const attacker = findCard(game, action.gameId);
+      const allocations = action.blockers;
+      const targetAmount = action.targetAmount;
+      if (!attacker || attacker.ownerId !== userId || attacker.zone !== "combat" ||
+        attacker.controllerId !== userId || !attacker.attackTargetId ||
+        !/\bCreature\b/i.test(attacker.typeLine || "") ||
+        !Array.isArray(allocations) || !Number.isInteger(targetAmount) || targetAmount < 0) {
+        throw new Error("Invalid combat damage assignment.");
+      }
+      const currentAttackerPower = currentPower(attacker);
+      if (currentAttackerPower === null) throw new Error("This creature does not have a numeric power for damage assignment.");
+      const blockers = game.cards.filter((card) => card.zone === "combat" && card.blockedAttackerId === attacker.gameId);
+      const allocationIds = new Set();
+      let assignedTotal = targetAmount;
+      for (const allocation of allocations) {
+        if (!allocation || typeof allocation.gameId !== "string" || allocationIds.has(allocation.gameId) ||
+          !Number.isInteger(allocation.amount) || allocation.amount < 0 ||
+          !blockers.some((blocker) => blocker.gameId === allocation.gameId)) {
+          throw new Error("Invalid blocker damage assignment.");
+        }
+        allocationIds.add(allocation.gameId);
+        assignedTotal += allocation.amount;
+      }
+      if (allocationIds.size !== blockers.length) throw new Error("Assign damage for every blocking creature.");
+      if (assignedTotal > currentAttackerPower) throw new Error("Assigned damage cannot exceed the creature's current power.");
+      attacker.damageAssignment = {
+        targetId: attacker.attackTargetId,
+        targetAmount,
+        blockers: allocations.map((allocation) => ({ ...allocation }))
+      };
+      refreshMarkedDamage(game);
       break;
     }
     case "group": {
@@ -780,6 +984,7 @@ function applyAction(room, userId, action) {
           remaining[0].groupOrder = null;
         }
       }
+      if (first.zone !== second.zone) clearCombatLinksForCard(game, first);
       moveGameCardToZone(first, second.zone);
       first.controllerId = second.controllerId || second.ownerId;
       first.groupId = groupId;
