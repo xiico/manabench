@@ -46,6 +46,9 @@ const damageDrafts = ref({});
 let liveConnectionPromise = null;
 let soloGameBackup = null;
 let priorityCountdownInterval = null;
+let liveHandRoomCode = "";
+let liveHandCardIds = null;
+let suppressNextLiveHandHighlight = false;
 
 const zoneDefinitions = [
   { key: "library", label: "Library" },
@@ -216,6 +219,7 @@ const openingHandActionBusy = ref(false);
 const draggedCardId = ref(null);
 const draggedCardElement = ref(null);
 const draggedCardOffset = ref(null);
+const newlyDrawnCardIds = ref(new Set());
 const groupSelection = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
@@ -654,6 +658,28 @@ function applyLiveRoomState(room) {
   liveRoomCode.value = room.code;
 
   const pendingPreview = room.game?.undo?.pending?.preview;
+  if (room.code !== liveHandRoomCode) {
+    liveHandRoomCode = room.code;
+    liveHandCardIds = null;
+  }
+  if (room.game && !pendingPreview) {
+    const currentHandCards = room.game.cards.filter((card) => card.isMine && card.zone === "hand");
+    const currentHandCardIds = new Set(currentHandCards.map((card) => card.gameId));
+    if (liveHandCardIds) {
+      const newlyAddedHandCardIds = [...currentHandCardIds].filter((gameId) => !liveHandCardIds.has(gameId));
+      const handChanged = newlyAddedHandCardIds.length > 0 || [...liveHandCardIds].some((gameId) => !currentHandCardIds.has(gameId));
+      if (handChanged && suppressNextLiveHandHighlight) {
+        suppressNextLiveHandHighlight = false;
+      } else {
+        newlyDrawnCardIds.value = new Set([...newlyDrawnCardIds.value, ...newlyAddedHandCardIds]);
+      }
+      const liveCardZones = new Map(room.game.cards.map((card) => [card.gameId, card.zone]));
+      newlyDrawnCardIds.value = new Set(
+        [...newlyDrawnCardIds.value].filter((gameId) => !liveCardZones.has(gameId) || liveCardZones.get(gameId) === "hand")
+      );
+    }
+    liveHandCardIds = currentHandCardIds;
+  }
   if (pendingPreview) {
     liveUndoPreview.value = pendingPreview;
     liveUndoPreviewCode.value = room.code;
@@ -1562,7 +1588,7 @@ async function applyCombatDamage(attacker) {
   combatError.value = "";
 }
 
-function drawCard(destination = "hand", source = library) {
+function drawCard(destination = "hand", source = library, highlight = true) {
   if (isLiveGame.value) {
     if (source !== library) return;
     submitLiveAction(destination === "graveyard"
@@ -1572,10 +1598,17 @@ function drawCard(destination = "hand", source = library) {
   }
   const card = source.value.at(-1);
   if (!card) return;
-  for (const groupCard of getGroupMembers(card)) {
+  const drawnCards = getGroupMembers(card);
+  for (const groupCard of drawnCards) {
     removeCardFromCollections(groupCard);
     moveLocalCardToZone(groupCard, destination, groupCard.zone || "library");
     cardsInZones.value.push(groupCard);
+  }
+  if (highlight && (destination === "hand" || destination === "opponent-hand")) {
+    newlyDrawnCardIds.value = new Set([
+      ...newlyDrawnCardIds.value,
+      ...drawnCards.map((groupCard) => groupCard.gameId)
+    ]);
   }
 }
 
@@ -1583,8 +1616,10 @@ async function drawStartingHand() {
   if (openingHandButtonDisabled.value || openingHandActionBusy.value || isUndoPending.value) return;
   if (isLiveGame.value) {
     openingHandActionBusy.value = true;
+    suppressNextLiveHandHighlight = true;
     try {
-      await submitLiveAction({ type: "opening-hand" });
+      const submitted = await submitLiveAction({ type: "opening-hand" });
+      if (!submitted) suppressNextLiveHandHighlight = false;
     } finally {
       openingHandActionBusy.value = false;
     }
@@ -1594,6 +1629,9 @@ async function drawStartingHand() {
   if (openingHandDrawn.value) {
     if (mulliganCount.value >= 6) return;
     const hand = cardsInZones.value.filter((card) => card.owner === "local" && card.zone === "hand");
+    newlyDrawnCardIds.value = new Set(
+      [...newlyDrawnCardIds.value].filter((gameId) => !hand.some((card) => card.gameId === gameId))
+    );
     for (const card of hand) {
       moveLocalCardToZone(card, "library", card.zone);
       library.value.push(card);
@@ -1605,7 +1643,7 @@ async function drawStartingHand() {
     openingHandDrawn.value = true;
   }
   for (let count = 0; count < drawCount && library.value.length; count += 1) {
-    drawCard();
+    drawCard("hand", library, false);
   }
 }
 
@@ -1661,7 +1699,7 @@ function drawOpponentCard() {
 function drawOpponentStartingHand() {
   if (isLiveGame.value) return;
   for (let count = 0; count < 7 && opponentLibrary.value.length; count += 1) {
-    drawOpponentCard();
+    drawCard("opponent-hand", opponentLibrary, false);
   }
 }
 
@@ -1686,6 +1724,9 @@ function moveCard(card, zone, position = null) {
 
   for (const movedCard of groupCards) {
     removeCardFromCollections(movedCard);
+    if (movedCard.zone !== zone && (movedCard.zone === "hand" || movedCard.zone === "opponent-hand")) {
+      newlyDrawnCardIds.value.delete(movedCard.gameId);
+    }
     if (movedCard.zone !== zone) clearLocalCombatLinks(movedCard);
     if (movedCard.isToken && !["battlefield", "combat", "opponent-battlefield", "opponent-combat"].includes(zone)) {
       removeCardFromGroup(movedCard);
@@ -1928,6 +1969,11 @@ function canTapCard(card) {
 }
 
 function handleCardClick(card) {
+  if (newlyDrawnCardIds.value.has(card.gameId)) {
+    const remainingCardIds = new Set(newlyDrawnCardIds.value);
+    remainingCardIds.delete(card.gameId);
+    newlyDrawnCardIds.value = remainingCardIds;
+  }
   if (!canTapCard(card)) {
     inspectCard(card);
     return;
@@ -2337,6 +2383,7 @@ function changeFormat(nextFormat) {
                   class="game-card opponent-game-card"
                   :class="{
                     'game-card-tapped': card.tapped,
+                    'is-newly-drawn': newlyDrawnCardIds.has(card.gameId),
                     'is-group-selected': groupSelection === card.gameId,
                     'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
                     'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId,
@@ -2598,6 +2645,7 @@ function changeFormat(nextFormat) {
                 class="game-card"
                 :class="{
                   'game-card-tapped': card.tapped,
+                  'is-newly-drawn': newlyDrawnCardIds.has(card.gameId),
                   'is-group-selected': groupSelection === card.gameId,
                   'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
                   'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId,

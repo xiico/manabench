@@ -343,6 +343,7 @@ h1 span { color: var(--accent); }
 .is-grouped-card .game-card-tools summary { width: 14px; height: 14px; font-size: 8px; line-height: 11px; }
 .game-card-face { position: relative; display: block; width: 100%; overflow: hidden; padding: 0; aspect-ratio: .715; border: 1px solid #b7c19d80; border-radius: 6px; background: #202a21; box-shadow: 0 3px 9px #0008; cursor: pointer; transition: transform .16s ease, filter .16s ease; }
 .game-card-face:hover { border-color: var(--accent); box-shadow: 0 0 0 2px #c6e47b55, 0 5px 13px #000a; }
+.game-card.is-newly-drawn .game-card-face { border-color: #72d9e8; box-shadow: 0 0 0 2px #72d9e855, 0 5px 13px #000a; }
 .face-down-card-back, .preview-card-back { display: grid; place-items: center; border: 1px solid #a9b88e99; color: var(--accent); background: repeating-linear-gradient(45deg, #263725, #263725 4px, #1d2b1f 4px, #1d2b1f 8px); }
 .face-down-card-back { width: 100%; height: 100%; font-size: clamp(12px, 2vw, 22px); }
 .preview-card-back { height: 100%; max-height: 100%; aspect-ratio: .715; border-radius: 7px; font-size: 30px; box-shadow: 0 4px 14px #000b; }
