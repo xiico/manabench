@@ -39,7 +39,7 @@ router.get("/search", async (req, res, next) => {
       ...(req.query.name ? { name: { $regex: req.query.name, $options: "i" } } : {})
     };
     const decks = await Deck.find(query)
-      .select("_id name ownerId updatedAt")
+      .select("_id name ownerId updatedAt cards.name cards.imageUrl cards.isCommander")
       .sort({ updatedAt: -1 })
       .limit(50)
       .lean();
@@ -50,13 +50,18 @@ router.get("/search", async (req, res, next) => {
       .lean();
     const usernameMap = Object.fromEntries(users.map(u => [u._id.toString(), u.username]));
 
-    const results = decks.map(deck => ({
-      id: deck._id.toString(),
-      name: deck.name,
-      owner: usernameMap[deck.ownerId] || "Unknown",
-      ownerId: deck.ownerId,
-      updatedAt: deck.updatedAt
-    }));
+    const results = decks.map(deck => {
+      const previewCard = deck.cards.find(card => card.isCommander && card.imageUrl) ||
+        deck.cards.find(card => card.imageUrl) || deck.cards[0];
+      return {
+        id: deck._id.toString(),
+        name: deck.name,
+        owner: usernameMap[deck.ownerId] || "Unknown",
+        ownerId: deck.ownerId,
+        updatedAt: deck.updatedAt,
+        previewCard: previewCard ? { name: previewCard.name, imageUrl: previewCard.imageUrl } : null
+      };
+    });
 
     return res.json(results);
   } catch (error) {

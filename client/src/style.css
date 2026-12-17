@@ -515,18 +515,21 @@ h1 span { color: var(--accent); }
 .deck-results-list { margin: 0; padding: 0; list-style: none; }
 .result-deck { display: flex; flex-direction: column; gap: 0; padding: 0; border-top: 1px solid #26332a; }
 .result-deck.is-expanded { background: #0d130e; }
-.deck-result-header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; min-height: 65px; }
-.deck-name-button { flex: 1; display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
+.deck-result-header { display: flex; align-items: center; gap: 10px; padding: 8px 20px; min-height: 62px; }
+.deck-result-thumb { width: 29px; height: 40px; }
+.deck-result-info { min-width: 0; flex: 1; }
+.deck-name-button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
 .deck-name-button strong { overflow: hidden; color: #e7e5d9; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .deck-name-button:hover strong { color: var(--accent); }
 .expand-icon { flex: 0 0 auto; color: #9eac9d; font-size: 9px; }
 .deck-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .deck-owner { overflow: hidden; color: #849186; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .deck-meta small { color: #b6c1af; font-family: "DM Mono", monospace; font-size: 8px; }
-.result-deck .copy-button { margin-right: 20px; }
+.deck-result-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
 .copy-button { min-width: 54px; height: 28px; padding: 0 10px; flex: 0 0 auto; border: 1px solid #485843; border-radius: 5px; color: var(--accent); background: transparent; font-size: 10px; font-weight: 600; white-space: nowrap; }
 .copy-button:hover:not(:disabled) { border-color: var(--accent); background: #c6e47b14; }
 .copy-button:disabled { opacity: .55; }
+.details-button { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 
 .deck-preview { padding: 0 20px 12px; border-top: 1px solid #354638; }
 .preview-loading { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 0; }
@@ -672,6 +675,9 @@ h1 span { color: var(--accent); }
 
 @media (max-width: 520px) {
   .deck-visibility { padding-right: 15px; padding-left: 15px; }
+  .deck-result-header { gap: 8px; padding-right: 14px; padding-left: 14px; }
+  .deck-result-actions { gap: 4px; }
+  .copy-button { min-width: 48px; padding-right: 7px; padding-left: 7px; }
 }
 
 @media (max-width: 1400px) {

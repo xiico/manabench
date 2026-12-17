@@ -66,6 +66,7 @@ const zoneDefinitions = [
 let nextCardId = 0;
 let nextCardGroupId = 0;
 const cardCounterTypes = [
+  { value: "P/T", label: "P/T counters" },
   { value: "+1/+1", label: "+1/+1" },
   { value: "-1/-1", label: "-1/-1" },
   { value: "Loyalty", label: "Loyalty counters" },
@@ -1278,12 +1279,15 @@ function displayedFace(card) {
 }
 
 function adjustedStat(card, stat) {
-  const value = displayedFace(card)[stat];
+  const ptCounter = (card.counters || []).find((counter) =>
+    counter.name === "P/T" && (counter.kind || "standard") === "standard"
+  );
+  const value = ptCounter ? ptCounter.count : displayedFace(card)[stat];
   const textValue = value === null || value === undefined ? "" : String(value);
   if (!/^-?\d+$/.test(textValue)) return value ?? null;
   const statIndex = stat === "power" ? 1 : 2;
   const counterModifier = (card.counters || []).reduce((total, counter) => {
-    if (counter.kind === "keyword") return total;
+    if (counter.kind === "keyword" || counter.name === "P/T") return total;
     const match = /^([+-]?\d+)\/([+-]?\d+)$/.exec(counter.name || "");
     return match ? total + Number(match[statIndex]) * counter.count : total;
   }, 0);

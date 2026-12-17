@@ -575,6 +575,43 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
   assert.equal(secondAttacker.damageAssignment, null);
 });
 
+test("P/T counters set base power for live combat damage", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  const creature = room.game.cards.find((card) => card.ownerId === activePlayerId);
+  creature.zone = "combat";
+  creature.controllerId = activePlayerId;
+  creature.typeLine = "Creature";
+  creature.power = "0";
+  creature.toughness = "0";
+
+  for (let count = 0; count < 4; count += 1) {
+    applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "P/T", amount: 1 });
+  }
+  applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "+1/+1", amount: 1 });
+  applyAction(room, activePlayerId, {
+    type: "combat-target",
+    gameId: creature.gameId,
+    targetId: `player:${opponentId}`
+  });
+  applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: creature.gameId,
+    targetAmount: 5,
+    blockers: []
+  });
+
+  assert.equal(creature.counters.find((counter) => counter.name === "P/T").count, 4);
+  assert.throws(() => applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: creature.gameId,
+    targetAmount: 6,
+    blockers: []
+  }), /exceed the creature's current power/);
+});
+
 test("a player can move their own card to their graveyard without priority", () => {
   const room = createRoom();
   startGame(room);

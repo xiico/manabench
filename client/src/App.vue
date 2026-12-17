@@ -679,30 +679,49 @@ async function copyDeckToCollection(deckId) {
           <ul v-else class="result-list deck-results-list">
             <li v-for="deck in deckSearchResults" :key="deck.id" class="result-deck" :class="{ 'is-expanded': expandedDeckId === deck.id }">
               <div class="deck-result-header">
-                <button
-                  class="deck-name-button"
-                  type="button"
-                  :aria-expanded="expandedDeckId === deck.id"
-                  :aria-label="`View cards in ${deck.name}`"
-                  @click="toggleDeckPreview(deck)"
-                >
-                  <strong>{{ deck.name }}</strong>
-                  <span class="expand-icon" aria-hidden="true">{{ expandedDeckId === deck.id ? '▼' : '▶' }}</span>
-                </button>
-                <div class="deck-meta">
-                  <span class="deck-owner">by {{ deck.owner }}</span>
-                  <small>Updated {{ new Date(deck.updatedAt).toLocaleDateString() }}</small>
+                <div class="deck-card-thumb deck-result-thumb">
+                  <button
+                    v-if="deck.previewCard?.imageUrl"
+                    class="card-image-button"
+                    type="button"
+                    :aria-label="`Show image of ${deck.previewCard.name}`"
+                    @click="showCardPreview(deck.previewCard)"
+                  >
+                    <img :src="deck.previewCard.imageUrl" alt="" loading="lazy" />
+                  </button>
+                  <span v-else aria-hidden="true">✳</span>
+                </div>
+                <div class="deck-result-info">
+                  <button
+                    class="deck-name-button"
+                    type="button"
+                    :aria-expanded="expandedDeckId === deck.id"
+                    :aria-label="`View cards in ${deck.name}`"
+                    @click="toggleDeckPreview(deck)"
+                  >
+                    <strong>{{ deck.name }}</strong>
+                    <span class="expand-icon" aria-hidden="true">{{ expandedDeckId === deck.id ? '▼' : '▶' }}</span>
+                  </button>
+                  <div class="deck-meta">
+                    <span class="deck-owner">by {{ deck.owner }}</span>
+                    <small>Updated {{ new Date(deck.updatedAt).toLocaleDateString() }}</small>
+                  </div>
+                </div>
+                <div class="deck-result-actions">
+                  <button
+                    class="copy-button"
+                    type="button"
+                    :aria-label="`Copy ${deck.name} to your collection`"
+                    :disabled="isCopyingDeck"
+                    @click="copyDeckToCollection(deck.id)"
+                  >
+                    {{ isCopyingDeck ? "Copying…" : "Copy" }}
+                  </button>
+                  <a class="copy-button details-button" :href="`/decks/${deck.id}`" target="_blank" rel="noreferrer" :aria-label="`Open ${deck.name} details and share page`">
+                    Details
+                  </a>
                 </div>
               </div>
-              <button
-                class="copy-button"
-                type="button"
-                :aria-label="`Copy ${deck.name} to your collection`"
-                :disabled="isCopyingDeck"
-                @click="copyDeckToCollection(deck.id)"
-              >
-                {{ isCopyingDeck ? "Copying…" : "Copy" }}
-              </button>
 
               <div v-if="expandedDeckId === deck.id" class="deck-preview">
                 <div v-if="isLoadingDeckPreview" class="preview-loading">
