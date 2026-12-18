@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { io } from "socket.io-client";
-import { getPlayerDeck, getPlayerDecks, getPlayers, getRecentPlayers, searchCards } from "./api";
+import { getOpponentDecks, getPlayerDeck, getRecentPlayers, searchCards } from "./api";
 
 const props = defineProps({
   deck: { type: Object, required: true },
@@ -219,19 +219,19 @@ const openingHandActionBusy = ref(false);
 const draggedCardId = ref(null);
 const draggedCardElement = ref(null);
 const draggedCardOffset = ref(null);
+const battlefieldPointerDrag = ref(null);
+const suppressedCardClick = ref(null);
 const newlyDrawnCardIds = ref(new Set());
 const groupSelection = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
-const opponentPlayers = ref([]);
 const recentPlayers = ref([]);
-const selectedOpponentId = ref("");
 const opponentDecks = ref([]);
 const selectedOpponentDeckId = ref("");
 const opponentDeck = ref(null);
+const deckFilter = ref("");
 const format = ref(initialDeckState.commanderCards.length ? "commander" : "constructed");
 const isLoadingLocalDeck = ref(false);
-const isLoadingOpponents = ref(false);
 const isLoadingOpponentDecks = ref(false);
 const isLoadingOpponentDeck = ref(false);
 const opponentError = ref("");
@@ -405,9 +405,16 @@ const localDeckOptions = computed(() => props.localDecks.map((deck) => ({
   ownerUsername: props.localPlayer?.username
 })));
 const playtestDecks = computed(() => [...localDeckOptions.value, ...opponentDecks.value]);
-const selectedOpponent = computed(() =>
-  opponentPlayers.value.find((player) => player.id === selectedOpponentId.value)
+const selectedOpponentDeck = computed(() =>
+  playtestDecks.value.find((deckOption) => deckOption.id === selectedOpponentDeckId.value)
 );
+const filteredPlaytestDecks = computed(() => {
+  const query = deckFilter.value.trim().toLowerCase();
+  if (!query) return playtestDecks.value;
+  return playtestDecks.value.filter((deckOption) =>
+    `${deckOption.name} ${deckOption.ownerUsername || ""}`.toLowerCase().includes(query)
+  );
+});
 const selectedGroupCard = computed(() => cardsInZones.value.find((card) => card.gameId === groupSelection.value));
 const liveOwnPlayer = computed(() => multiplayerRoom.value?.players.find((player) => player.isSelf));
 const liveOpponent = computed(() => multiplayerRoom.value?.players.find((player) => !player.isSelf));
@@ -506,7 +513,7 @@ watch(() => liveUndo.value?.available, (available) => {
 });
 
 onMounted(() => {
-  loadOpponentPlayers();
+  loadOpponentDecks();
   loadRecentPlayers();
   const savedRoomCode = sessionStorage.getItem(liveSessionKey);
   if (savedRoomCode && props.isAuthenticated) {
@@ -561,7 +568,7 @@ async function selectLocalDeck(deckId) {
   try {
     const deckOption = playtestDecks.value.find((option) => option.id === deckId);
     if (!deckOption?.ownerId) {
-      opponentError.value = "That deck is no longer available for the selected players.";
+      opponentError.value = "That deck is no longer available.";
       return;
     }
     const deck = await getPlayerDeck(deckOption.ownerId, deckId);
@@ -581,16 +588,16 @@ async function selectLocalDeck(deckId) {
   }
 }
 
-async function loadOpponentPlayers() {
+async function loadOpponentDecks() {
   if (!props.isAuthenticated) return;
-  isLoadingOpponents.value = true;
+  isLoadingOpponentDecks.value = true;
   opponentError.value = "";
   try {
-    opponentPlayers.value = await getPlayers();
+    opponentDecks.value = await getOpponentDecks();
   } catch (caught) {
-    opponentError.value = `Couldn't load players: ${caught.message}`;
+    opponentError.value = `Couldn't load available decks: ${caught.message}`;
   } finally {
-    isLoadingOpponents.value = false;
+    isLoadingOpponentDecks.value = false;
   }
 }
 
@@ -612,7 +619,6 @@ function backupSoloGame() {
     localDeck: localDeck.value,
     opponentDeck: opponentDeck.value,
     selectedLocalDeckId: selectedLocalDeckId.value,
-    selectedOpponentId: selectedOpponentId.value,
     selectedOpponentDeckId: selectedOpponentDeckId.value,
     life: life.value,
     poison: poison.value,
@@ -635,7 +641,6 @@ function restoreSoloGame() {
   localDeck.value = soloGameBackup.localDeck;
   opponentDeck.value = soloGameBackup.opponentDeck;
   selectedLocalDeckId.value = soloGameBackup.selectedLocalDeckId;
-  selectedOpponentId.value = soloGameBackup.selectedOpponentId;
   selectedOpponentDeckId.value = soloGameBackup.selectedOpponentDeckId;
   life.value = soloGameBackup.life;
   poison.value = soloGameBackup.poison;
@@ -706,11 +711,6 @@ function applyLiveRoomState(room) {
   }
 
   sessionStorage.setItem(liveSessionKey, room.code);
-  const opponent = room.players.find((player) => !player.isSelf);
-  if (opponent && !opponentPlayers.value.some((player) => player.id === opponent.id)) {
-    opponentPlayers.value = [...opponentPlayers.value, opponent];
-  }
-  selectedOpponentId.value = opponent?.id || "";
   if (!room.game) return;
 
   backupSoloGame();
@@ -1187,60 +1187,6 @@ onBeforeUnmount(() => {
   if (priorityCountdownInterval) clearInterval(priorityCountdownInterval);
 });
 
-async function selectOpponent(playerId) {
-  const previousOpponentId = selectedOpponentId.value;
-  const localDeckIsOwn = localDeckOptions.value.some((deckOption) =>
-    deckOption.id === selectedLocalDeckId.value
-  );
-  const selectedLocalDeckOption = playtestDecks.value.find((deckOption) =>
-    deckOption.id === selectedLocalDeckId.value
-  );
-
-  selectedOpponentId.value = playerId;
-  opponentDecks.value = [];
-  selectedOpponentDeckId.value = "";
-  opponentDeck.value = null;
-  opponentLibrary.value = [];
-  removePlayerCards("opponent");
-  isLoadingOpponentDecks.value = false;
-  isLoadingOpponentDeck.value = false;
-  opponentError.value = "";
-  resetLocalHistory();
-
-  if (
-    selectedLocalDeckId.value &&
-    !localDeckIsOwn &&
-    selectedLocalDeckOption?.ownerId !== playerId &&
-    previousOpponentId !== playerId
-  ) {
-    selectedLocalDeckId.value = "";
-    localDeck.value = null;
-    library.value = [];
-    removePlayerCards("local");
-  }
-  resetLocalHistory();
-  if (!playerId) return;
-
-  isLoadingOpponentDecks.value = true;
-  try {
-    const decks = await getPlayerDecks(playerId);
-    if (selectedOpponentId.value === playerId) {
-      const player = opponentPlayers.value.find((item) => item.id === playerId);
-      opponentDecks.value = decks.map((deck) => ({
-        ...deck,
-        ownerId: playerId,
-        ownerUsername: player?.username
-      }));
-    }
-  } catch (caught) {
-    if (selectedOpponentId.value === playerId) {
-      opponentError.value = `Couldn't load this player's decks: ${caught.message}`;
-    }
-  } finally {
-    if (selectedOpponentId.value === playerId) isLoadingOpponentDecks.value = false;
-  }
-}
-
 function selectOpponentDeck(deckId) {
   if (deckId && deckId === selectedLocalDeckId.value) {
     opponentError.value = "Each player must choose a different deck.";
@@ -1255,11 +1201,16 @@ function selectOpponentDeck(deckId) {
   resetLocalHistory();
 }
 
+function chooseOpponentDeck(deckId, event) {
+  selectOpponentDeck(deckId);
+  event.currentTarget.closest("details").open = false;
+}
+
 async function loadOpponentDeck() {
   const deckId = selectedOpponentDeckId.value;
   const deckOption = playtestDecks.value.find((option) => option.id === deckId);
   if (!deckId || !deckOption?.ownerId) {
-    opponentError.value = "Choose a deck owned by you or the selected opponent.";
+    opponentError.value = "Choose an available deck.";
     return;
   }
 
@@ -1827,7 +1778,11 @@ function getBattlefieldDropPosition(event) {
 }
 
 function battlefieldEntryStyle(entry, index) {
-  const position = entry.mainCard.position || {
+  const draggedPosition = battlefieldPointerDrag.value?.dragging &&
+    entry.cards.some((card) => card.gameId === battlefieldPointerDrag.value.gameId)
+    ? battlefieldPointerDrag.value.position
+    : null;
+  const position = draggedPosition || entry.mainCard.position || {
     x: 8 + (index % 6) * 16,
     y: 20 + Math.floor(index / 6) * 28
   };
@@ -1847,6 +1802,73 @@ function dropOnCombat(event) {
   }
   const isOpponentSide = card.zone?.startsWith("opponent-");
   dropOnZone(isOpponentSide ? "opponent-combat" : "combat", event);
+}
+
+function canPointerDragBattlefieldCard(card) {
+  return ["battlefield", "opponent-battlefield"].includes(card.zone) &&
+    canUseLiveGameActions.value && (!multiplayerMode.value || card.owner === "local");
+}
+
+function startBattlefieldPointerDrag(card, event) {
+  if (event.pointerType === "mouse" || event.button !== 0 ||
+    !canPointerDragBattlefieldCard(card) ||
+    !event.target.closest?.(".game-card-face") ||
+    event.target.closest?.("button:not(.game-card-face), summary, select, input, label")) return;
+
+  const element = event.currentTarget;
+  const group = element.closest(".card-group") || element;
+  const bounds = group.getBoundingClientRect();
+  battlefieldPointerDrag.value = {
+    gameId: card.gameId,
+    zone: card.zone,
+    pointerId: event.pointerId,
+    element,
+    startX: event.clientX,
+    startY: event.clientY,
+    offset: {
+      x: event.clientX - (bounds.left + bounds.width / 2),
+      y: event.clientY - (bounds.top + bounds.height / 2)
+    },
+    dragging: false,
+    position: card.position || null
+  };
+  element.setPointerCapture(event.pointerId);
+}
+
+function moveBattlefieldPointerDrag(event) {
+  const drag = battlefieldPointerDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (!drag.dragging && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 8) return;
+
+  event.preventDefault();
+  if (!drag.dragging) {
+    draggedCardElement.value = drag.element;
+    draggedCardOffset.value = drag.offset;
+  }
+  const position = getBattlefieldDropPosition(event);
+  battlefieldPointerDrag.value = {
+    ...drag,
+    dragging: true,
+    position: position || drag.position
+  };
+}
+
+function finishBattlefieldPointerDrag(card, event) {
+  const drag = battlefieldPointerDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (drag.dragging && drag.position) {
+    event.preventDefault();
+    suppressedCardClick.value = { gameId: card.gameId, expiresAt: Date.now() + 500 };
+    moveCard(card, drag.zone, drag.position);
+  }
+  battlefieldPointerDrag.value = null;
+  clearDraggedCard();
+}
+
+function cancelBattlefieldPointerDrag(event) {
+  if (battlefieldPointerDrag.value?.pointerId !== event.pointerId) return;
+  battlefieldPointerDrag.value = null;
+  clearDraggedCard();
 }
 
 function removeCardFromGroup(card) {
@@ -1969,6 +1991,11 @@ function canTapCard(card) {
 }
 
 function handleCardClick(card) {
+  if (suppressedCardClick.value?.gameId === card.gameId && suppressedCardClick.value.expiresAt >= Date.now()) {
+    suppressedCardClick.value = null;
+    return;
+  }
+  suppressedCardClick.value = null;
   if (newlyDrawnCardIds.value.has(card.gameId)) {
     const remainingCardIds = new Set(newlyDrawnCardIds.value);
     remainingCardIds.delete(card.gameId);
@@ -2242,35 +2269,34 @@ function changeFormat(nextFormat) {
               <button type="button" :disabled="!localRedoAvailable" @click="redoLocalAction">Redo</button>
               <span>{{ localHistory.index }} actions · {{ localHistory.entries.length - 1 - localHistory.index }} redo</span>
             </div>
-            <select
-              aria-label="Choose opponent"
-              :value="selectedOpponentId"
-              :disabled="!isAuthenticated || isLoadingOpponents || !opponentPlayers.length"
-              @change="selectOpponent($event.target.value)"
-            >
-              <option value="">
-                {{ !isAuthenticated ? "Sign in to choose an opponent" : isLoadingOpponents ? "Loading players…" : opponentPlayers.length ? "Choose an opponent…" : "No other players available" }}
-              </option>
-              <option v-for="player in opponentPlayers" :key="player.id" :value="player.id">{{ player.username }}</option>
-            </select>
-            <select
-              aria-label="Choose opponent deck"
-              :value="selectedOpponentDeckId"
-              :disabled="!isAuthenticated || isLoadingOpponentDecks || !playtestDecks.length"
-              @change="selectOpponentDeck($event.target.value)"
-            >
-              <option value="">
-                {{ !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks ? "Loading decks…" : playtestDecks.length ? "Choose a deck…" : selectedOpponentId ? "No saved decks" : "Choose an opponent first" }}
-              </option>
-              <option
-                v-for="deckOption in playtestDecks"
-                :key="deckOption.id"
-                :value="deckOption.id"
-                :disabled="deckOption.id === selectedLocalDeckId"
-              >
-                {{ deckOption.name }} · {{ deckOption.ownerUsername }}
-              </option>
-            </select>
+            <details class="opponent-deck-picker">
+              <summary aria-label="Choose opponent deck">
+                {{ selectedOpponentDeck ? `${selectedOpponentDeck.name} · ${selectedOpponentDeck.ownerUsername}` : !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks ? "Loading decks…" : playtestDecks.length ? "Choose a deck…" : "No decks available" }}
+              </summary>
+              <div class="opponent-deck-picker-menu">
+                <input
+                  v-model="deckFilter"
+                  type="search"
+                  aria-label="Filter available decks by name or player"
+                  placeholder="Filter decks…"
+                  :disabled="!isAuthenticated || isLoadingOpponentDecks"
+                />
+                <div v-if="filteredPlaytestDecks.length" class="opponent-deck-picker-options" role="listbox" aria-label="Available decks">
+                  <button
+                    v-for="deckOption in filteredPlaytestDecks"
+                    :key="deckOption.id"
+                    type="button"
+                    role="option"
+                    :aria-selected="deckOption.id === selectedOpponentDeckId"
+                    :disabled="deckOption.id === selectedLocalDeckId"
+                    @click="chooseOpponentDeck(deckOption.id, $event)"
+                  >
+                    {{ deckOption.name }} · {{ deckOption.ownerUsername }}
+                  </button>
+                </div>
+                <p v-else>{{ deckFilter ? "No decks match your filter" : "No decks available" }}</p>
+              </div>
+            </details>
             <button
               type="button"
               :disabled="!selectedOpponentDeckId || isLoadingOpponentDeck || opponentDeck?.id === selectedOpponentDeckId"
@@ -2383,6 +2409,7 @@ function changeFormat(nextFormat) {
                   class="game-card opponent-game-card"
                   :class="{
                     'game-card-tapped': card.tapped,
+                    'is-touch-draggable': canPointerDragBattlefieldCard(card),
                     'is-newly-drawn': newlyDrawnCardIds.has(card.gameId),
                     'is-group-selected': groupSelection === card.gameId,
                     'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
@@ -2398,6 +2425,10 @@ function changeFormat(nextFormat) {
                   @dragend="clearDraggedCard"
                   @dragover.prevent.stop
                   @drop.prevent.stop="dropOnCard(card, $event)"
+                  @pointerdown="startBattlefieldPointerDrag(card, $event)"
+                  @pointermove="moveBattlefieldPointerDrag"
+                  @pointerup="finishBattlefieldPointerDrag(card, $event)"
+                  @pointercancel="cancelBattlefieldPointerDrag"
                   @mouseenter="hoverCard(card)"
                   @mouseleave="clearFocusedCard(card)"
                 >
@@ -2542,8 +2573,7 @@ function changeFormat(nextFormat) {
 
       <section class="game-zones" aria-label="Local player zones">
         <div class="local-player-info">
-          <div class="local-avatar" aria-hidden="true">{{ multiplayerMode ? (localPlayer?.username?.charAt(0).toUpperCase() || "Y") : "M" }}</div>
-          <div class="local-player-name"><span>YOUR SIDE</span><strong>{{ multiplayerMode ? localPlayer?.username || "You" : "Local player" }}</strong></div>
+          <div class="local-player-name"><strong>{{ multiplayerMode ? localPlayer?.username || "You" : "Local player" }}</strong></div>
           <select
             v-if="!multiplayerMode"
             class="local-deck-select"
@@ -2553,7 +2583,7 @@ function changeFormat(nextFormat) {
             @change="selectLocalDeck($event.target.value)"
           >
             <option value="">
-              {{ !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks || isLoadingLocalDeck ? "Loading…" : playtestDecks.length ? "Choose your deck…" : selectedOpponentId ? "No saved decks" : "Choose an opponent first" }}
+              {{ !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks || isLoadingLocalDeck ? "Loading…" : !playtestDecks.length ? "No decks available" : filteredPlaytestDecks.length ? "Choose your deck…" : "No decks match your filter" }}
             </option>
             <option
               v-for="deckOption in playtestDecks"
@@ -2645,6 +2675,7 @@ function changeFormat(nextFormat) {
                 class="game-card"
                 :class="{
                   'game-card-tapped': card.tapped,
+                  'is-touch-draggable': canPointerDragBattlefieldCard(card),
                   'is-newly-drawn': newlyDrawnCardIds.has(card.gameId),
                   'is-group-selected': groupSelection === card.gameId,
                   'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
@@ -2660,6 +2691,10 @@ function changeFormat(nextFormat) {
                 @dragend="clearDraggedCard"
                 @dragover.prevent.stop
                 @drop.prevent.stop="dropOnCard(card, $event)"
+                @pointerdown="startBattlefieldPointerDrag(card, $event)"
+                @pointermove="moveBattlefieldPointerDrag"
+                @pointerup="finishBattlefieldPointerDrag(card, $event)"
+                @pointercancel="cancelBattlefieldPointerDrag"
                 @mouseenter="hoverCard(card)"
                 @mouseleave="clearFocusedCard(card)"
               >
