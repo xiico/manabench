@@ -1297,7 +1297,7 @@ function currentStats(card) {
       ? `${face.power}/${face.toughness}`
       : "";
   }
-  return `${power}/${toughness}`;
+  return `${power}/${toughness - (card.markedDamage || 0)}`;
 }
 
 function isPowerToughnessCounter(counter) {
@@ -1422,7 +1422,11 @@ function refreshLocalMarkedDamage() {
   for (const attacker of cardsInZones.value) {
     for (const assignment of attacker.damageAssignment?.blockers || []) {
       const blocker = cardsInZones.value.find((card) => card.gameId === assignment.gameId);
-      if (blocker) blocker.markedDamage += assignment.amount;
+      if (blocker) {
+        blocker.markedDamage += assignment.amount;
+        const blockerPower = currentPower(blocker);
+        if (blockerPower !== null) attacker.markedDamage += Math.max(0, blockerPower);
+      }
     }
   }
 }

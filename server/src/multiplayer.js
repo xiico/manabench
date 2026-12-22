@@ -369,7 +369,11 @@ function refreshMarkedDamage(game) {
   for (const attacker of game.cards) {
     for (const assignment of attacker.damageAssignment?.blockers || []) {
       const blocker = findCard(game, assignment.gameId);
-      if (blocker) blocker.markedDamage += assignment.amount;
+      if (blocker) {
+        blocker.markedDamage += assignment.amount;
+        const blockerPower = currentPower(blocker);
+        if (blockerPower !== null) attacker.markedDamage += Math.max(0, blockerPower);
+      }
     }
   }
 }

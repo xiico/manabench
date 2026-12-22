@@ -535,9 +535,12 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
   });
   assert.equal(firstBlocker.markedDamage, 3);
   assert.equal(secondBlocker.markedDamage, 3);
+  assert.equal(attacker.markedDamage, 4);
   assert.equal(attacker.damageAssignment.targetAmount, 2);
   assert.deepEqual(room.game.players.map((player) => player.life), playersBefore);
-  assert.equal(publicState(room, defenderId).game.cards.find((card) => card.gameId === attacker.gameId).damageAssignment.targetAmount, 2);
+  const publicAttacker = publicState(room, defenderId).game.cards.find((card) => card.gameId === attacker.gameId);
+  assert.equal(publicAttacker.damageAssignment.targetAmount, 2);
+  assert.equal(publicAttacker.markedDamage, 4);
 
   applyAction(room, activePlayerId, {
     type: "combat-target",
@@ -573,6 +576,61 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
   assert.equal(firstBlocker.blockedAttackerId, null);
   assert.equal(attacker.damageAssignment, null);
   assert.equal(secondAttacker.damageAssignment, null);
+});
+
+test("deathtouch attackers can assign one damage to each blocker", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  const activePlayerId = room.game.flow.activePlayerId;
+  const defenderId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  const attacker = room.game.cards.find((card) => card.ownerId === activePlayerId);
+  const blockers = room.game.cards.filter((card) => card.ownerId === defenderId).slice(0, 2);
+
+  attacker.zone = "combat";
+  attacker.controllerId = activePlayerId;
+  attacker.typeLine = "Creature";
+  attacker.power = "3";
+  attacker.toughness = "3";
+  for (const blocker of blockers) {
+    blocker.zone = "combat";
+    blocker.controllerId = defenderId;
+    blocker.typeLine = "Creature";
+    blocker.power = "2";
+    blocker.toughness = "2";
+  }
+
+  applyAction(room, activePlayerId, {
+    type: "combat-target",
+    gameId: attacker.gameId,
+    targetId: `player:${defenderId}`
+  });
+  room.game.flow.priorityPlayerId = defenderId;
+  for (const blocker of blockers) {
+    applyAction(room, defenderId, {
+      type: "combat-block",
+      gameId: blocker.gameId,
+      attackerId: attacker.gameId
+    });
+  }
+  room.game.flow.priorityPlayerId = activePlayerId;
+  applyAction(room, activePlayerId, {
+    type: "counter",
+    gameId: attacker.gameId,
+    name: "Deathtouch",
+    kind: "keyword",
+    amount: 1
+  });
+
+  applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: attacker.gameId,
+    targetAmount: 0,
+    blockers: blockers.map((blocker) => ({ gameId: blocker.gameId, amount: 1 }))
+  });
+
+  assert.equal(blockers[0].markedDamage, 1);
+  assert.equal(blockers[1].markedDamage, 1);
 });
 
 test("Power and Toughness counters replace base stats in live combat", () => {
