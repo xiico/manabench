@@ -223,7 +223,7 @@ router.put("/:id", async (req, res, next) => {
     const deck = await Deck.findOneAndUpdate(
       { _id: req.params.id, ownerId: req.userId },
       { name: req.body.name, status: req.body.status, cards: req.body.cards },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
     if (!deck) return res.status(404).json({ error: "Deck not found." });
     return res.json(deck);
