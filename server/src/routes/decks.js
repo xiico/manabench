@@ -140,6 +140,74 @@ router.post("/:id/cards/:scryfallId/refresh", async (req, res, next) => {
   }
 });
 
+router.get("/:id/cards/:scryfallId/prints", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: "Deck not found." });
+    }
+    const deck = await Deck.findOne({ _id: req.params.id, ownerId: req.userId }).lean();
+    if (!deck) return res.status(404).json({ error: "Deck not found." });
+    if (!deck.cards.some(card => card.scryfallId === req.params.scryfallId)) {
+      return res.status(404).json({ error: "Card not found in this deck." });
+    }
+
+    let cardResponse;
+    let cardPayload;
+    let printsResponse;
+    let printsPayload;
+    try {
+      cardResponse = await fetch(`https://api.scryfall.com/cards/${encodeURIComponent(req.params.scryfallId)}`, {
+        headers: { Accept: "application/json", "User-Agent": "ManaBench/1.0" },
+        signal: AbortSignal.timeout(10000)
+      });
+      cardPayload = await cardResponse.json();
+    } catch {
+      return res.status(502).json({ error: "Scryfall is temporarily unavailable. Try again shortly." });
+    }
+
+    if (!cardResponse.ok) {
+      return res.status(cardResponse.status === 404 ? 404 : cardResponse.status === 429 ? 429 : 502).json({
+        error: cardPayload.details || "Scryfall is temporarily unavailable."
+      });
+    }
+
+    if (!cardPayload.oracle_id) return res.json([]);
+
+    const printsUrl = new URL("https://api.scryfall.com/cards/search");
+    printsUrl.searchParams.set("q", `oracleid:${cardPayload.oracle_id}`);
+    printsUrl.searchParams.set("unique", "prints");
+    printsUrl.searchParams.set("order", "released");
+
+    try {
+      printsResponse = await fetch(printsUrl, {
+        headers: { Accept: "application/json", "User-Agent": "ManaBench/1.0" },
+        signal: AbortSignal.timeout(10000)
+      });
+      printsPayload = await printsResponse.json();
+    } catch {
+      return res.status(502).json({ error: "Scryfall is temporarily unavailable. Try again shortly." });
+    }
+
+    if (printsResponse.status === 404) return res.json([]);
+    if (!printsResponse.ok) {
+      return res.status(printsResponse.status === 429 ? 429 : 502).json({
+        error: printsPayload.details || "Scryfall is temporarily unavailable."
+      });
+    }
+
+    return res.json((printsPayload.data || []).map(card => ({
+      ...normalizeScryfallCard(card),
+      set: card.set,
+      setName: card.set_name,
+      collectorNumber: card.collector_number,
+      releasedAt: card.released_at,
+      language: card.lang
+    })));
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get("/:id", async (req, res, next) => {
   try {
     const deck = await Deck.findOne({ _id: req.params.id, ownerId: req.userId });

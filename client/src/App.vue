@@ -5,6 +5,7 @@ import {
   copyDeck,
   getCurrentUser,
   getDeck,
+  getDeckCardPrints,
   getDecks,
   getPlayerDeck,
   importCards,
@@ -48,6 +49,12 @@ const isImporting = ref(false);
 const playtestDeck = ref(null);
 const previewCard = ref(null);
 const previewDialog = ref(null);
+const previewDeckCard = ref(null);
+const printLookupIds = new WeakMap();
+const printOptions = ref([]);
+const isLoadingPrints = ref(false);
+const printError = ref("");
+const isPrintSelectorOpen = ref(false);
 
 const deckSearchQuery = ref("");
 const deckSearchResults = ref([]);
@@ -60,6 +67,9 @@ const isLoadingDeckPreview = ref(false);
 const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
 const uniqueCards = computed(() => cards.value.length);
 const shareUrl = computed(() => `${window.location.origin}/decks/${activeDeckId.value}`);
+const canChangePrint = computed(() => Boolean(
+  user.value && activeDeckId.value && previewDeckCard.value && cards.value.includes(previewDeckCard.value)
+));
 
 onMounted(() => {
   if (!sharedDeckId) restoreSession();
@@ -210,11 +220,69 @@ function toggleCommander(card) {
 function showCardPreview(card) {
   if (!card.imageUrl) return;
   previewCard.value = card;
-  nextTick(() => previewDialog.value?.showModal());
+  previewDeckCard.value = cards.value.includes(card) ? card : null;
+  if (previewDeckCard.value && !printLookupIds.has(card)) {
+    printLookupIds.set(card, card.scryfallId);
+  }
+  printOptions.value = [];
+  printError.value = "";
+  isPrintSelectorOpen.value = false;
+  const scrollPosition = { left: window.scrollX, top: window.scrollY };
+  nextTick(() => {
+    const dialog = previewDialog.value;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    dialog.querySelector(".card-preview-close")?.focus({ preventScroll: true });
+    window.scrollTo({ ...scrollPosition, behavior: "instant" });
+  });
 }
 
 function closeCardPreview() {
   previewDialog.value?.close();
+}
+
+async function openPrintSelector() {
+  if (!canChangePrint.value || isLoadingPrints.value || isSaving.value) return;
+  if (isPrintSelectorOpen.value) {
+    isPrintSelectorOpen.value = false;
+    return;
+  }
+  isPrintSelectorOpen.value = true;
+  printOptions.value = [];
+  printError.value = "";
+  isLoadingPrints.value = true;
+  try {
+    const lookupId = printLookupIds.get(previewDeckCard.value) || previewDeckCard.value.scryfallId;
+    printOptions.value = await getDeckCardPrints(activeDeckId.value, lookupId);
+    if (!printOptions.value.length) printError.value = "No other prints were found for this card.";
+  } catch (caught) {
+    printError.value = `Couldn't load card prints: ${caught.message}`;
+  } finally {
+    isLoadingPrints.value = false;
+  }
+}
+
+function selectPrint(print) {
+  if (!canChangePrint.value || isSaving.value) return;
+  Object.assign(previewDeckCard.value, {
+    scryfallId: print.id,
+    name: print.name,
+    imageUrl: print.imageUrl,
+    typeLine: print.type_line,
+    manaCost: print.mana_cost,
+    manaValue: print.mana_value,
+    power: print.power,
+    toughness: print.toughness,
+    colors: print.colors,
+    colorIdentity: print.color_identity,
+    metadataSource: "scryfall",
+    oracleText: print.oracleText,
+    faces: print.faces
+  });
+  previewCard.value = previewDeckCard.value;
+  isPrintSelectorOpen.value = false;
+  notice.value = `Changed ${print.name} to its ${print.setName} print. Save the deck to keep this change.`;
+  error.value = "";
 }
 
 async function copyShareLink() {
@@ -380,6 +448,7 @@ async function saveCurrentDeck() {
     });
     activeDeckId.value = deck._id;
     deckStatus.value = deck.status || deckStatus.value;
+    for (const card of cards.value) printLookupIds.set(card, card.scryfallId);
     notice.value = "Deck saved.";
     await loadDecks();
   } catch (caught) {
@@ -841,8 +910,32 @@ async function copyDeckToCollection(deckId) {
         @click.self="closeCardPreview"
         @close="previewCard = null"
       >
-        <button class="card-preview-close" type="button" aria-label="Close card preview" @click="closeCardPreview">×</button>
+        <div class="card-preview-actions">
+          <button
+            v-if="canChangePrint"
+            class="card-preview-print"
+            type="button"
+            :disabled="isLoadingPrints || isSaving"
+            @click="openPrintSelector"
+          >
+            {{ isLoadingPrints ? "Loading…" : isPrintSelectorOpen ? "Hide prints" : "Change print" }}
+          </button>
+          <button class="card-preview-close" type="button" aria-label="Close card preview" @click="closeCardPreview">×</button>
+        </div>
         <img :src="previewCard.imageUrl" :alt="previewCard.name" />
+        <div v-if="isPrintSelectorOpen" class="print-selector" aria-label="Select a card print">
+          <strong>Choose a print</strong>
+          <p v-if="isLoadingPrints" class="print-selector-message" role="status">Loading prints…</p>
+          <p v-else-if="printError" class="print-selector-message" role="alert">{{ printError }}</p>
+          <ul v-else class="print-options">
+            <li v-for="print in printOptions" :key="print.id">
+              <button type="button" :disabled="isSaving" @click="selectPrint(print)">
+                <img v-if="print.imageUrl" :src="print.imageUrl" alt="" loading="lazy" />
+                <span>{{ print.setName }} · #{{ print.collectorNumber }}<small>{{ print.releasedAt }}{{ print.language ? ` · ${print.language.toUpperCase()}` : "" }}</small></span>
+              </button>
+            </li>
+          </ul>
+        </div>
       </dialog>
     </main>
 

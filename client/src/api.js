@@ -91,6 +91,10 @@ export function refreshCardFromScryfall(deckId, scryfallId) {
   });
 }
 
+export function getDeckCardPrints(deckId, scryfallId) {
+  return request(`/api/decks/${encodeURIComponent(deckId)}/cards/${encodeURIComponent(scryfallId)}/prints`);
+}
+
 export function saveDeck(deck) {
   const method = deck._id ? "PUT" : "POST";
   const path = deck._id ? `/api/decks/${deck._id}` : "/api/decks";
