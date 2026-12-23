@@ -54,6 +54,7 @@ const zoneDefinitions = [
   { key: "library", label: "Library" },
   { key: "hand", label: "Hand" },
   { key: "battlefield", label: "Battlefield" },
+  { key: "stack", label: "Stack" },
   { key: "combat", label: "Combat" },
   { key: "graveyard", label: "Graveyard" },
   { key: "exile", label: "Exile" },
@@ -68,6 +69,7 @@ const zoneDefinitions = [
 
 let nextCardId = 0;
 let nextCardGroupId = 0;
+let nextStackOrder = 0;
 const cardCounterTypes = [
   { value: "Power", label: "Power counters" },
   { value: "Toughness", label: "Toughness counters" },
@@ -114,7 +116,8 @@ function createGameCard(card, owner) {
     attackTargetId: null,
     blockedAttackerId: null,
     damageAssignment: null,
-    markedDamage: 0
+    markedDamage: 0,
+    stackOrder: null
   };
 }
 
@@ -132,6 +135,36 @@ function isConcealedZone(zone) {
 
 function isCombatZone(zone) {
   return ["combat", "opponent-combat"].includes(zone);
+}
+
+function isHandZone(zone) {
+  return ["hand", "opponent-hand"].includes(zone);
+}
+
+function isBattlefieldZone(zone) {
+  return ["battlefield", "opponent-battlefield"].includes(zone);
+}
+
+function isInstantOrSorcery(card) {
+  return /\b(?:instant|sorcery)\b/i.test(card.typeLine || "");
+}
+
+function isLandCard(card) {
+  return /\bLand\b/i.test(card.typeLine || "");
+}
+
+function canMoveCardToZone(card, zone) {
+  const destination = zone?.replace(/^opponent-/, "");
+  if (isPlayArea(destination) && isInstantOrSorcery(card)) return false;
+  if (destination === "battlefield" && isHandZone(card.zone) && !isLandCard(card)) return false;
+  if (destination === "combat" && isHandZone(card.zone)) return false;
+  if (destination === "stack" && isLandCard(card)) return false;
+  return true;
+}
+
+function canMoveCardWithoutPriority(card, zone) {
+  return zone === "graveyard" && card.zone !== "stack" && card.owner === "local" &&
+    canMoveLiveCardsToGraveyard.value;
 }
 
 function resetCardForZoneChange(card) {
@@ -262,6 +295,7 @@ function captureLocalGameState() {
         faceIndex: inPlayArea ? card.faceIndex : 0,
         groupId: card.groupId,
         groupOrder: card.groupOrder,
+        stackOrder: card.stackOrder ?? null,
         position: card.position || null,
         isToken: Boolean(card.isToken)
       };
@@ -385,18 +419,24 @@ const zones = computed(() => zoneDefinitions.map((zone) => ({
   cards: cardsInZones.value.filter((card) => card.zone === zone.key),
   entries: groupZoneCards(cardsInZones.value.filter((card) => card.zone === zone.key))
 })));
+const stackCards = computed(() => zones.value.find((zone) => zone.key === "stack")?.cards
+  .slice()
+  .sort((first, second) => (first.stackOrder ?? cardsInZones.value.indexOf(first)) -
+    (second.stackOrder ?? cardsInZones.value.indexOf(second))) || []);
+const draggedCard = computed(() => cardsInZones.value.find((card) => card.gameId === draggedCardId.value));
 const showCommanderZones = computed(() => format.value === "commander" || cardsInZones.value.some((card) =>
   card.zone === "command" || card.zone === "opponent-command"
 ));
 const localZones = computed(() => zones.value.filter((zone) =>
-  !zone.key.startsWith("opponent-") && (zone.key !== "command" || showCommanderZones.value)
+  !zone.key.startsWith("opponent-") && zone.key !== "stack" && (zone.key !== "command" || showCommanderZones.value)
 ));
 const availableZoneDefinitions = computed(() => zoneDefinitions.filter((zone) =>
   (!multiplayerMode.value || !zone.key.startsWith("opponent-") || zone.key === "opponent-battlefield") &&
   (!["command", "opponent-command"].includes(zone.key) || showCommanderZones.value)
 ));
 const opponentZones = computed(() => zones.value.filter((zone) =>
-  zone.key.startsWith("opponent-") && (zone.key !== "opponent-command" || showCommanderZones.value)
+  zone.key.startsWith("opponent-") && zone.key !== "opponent-stack" &&
+  (zone.key !== "opponent-command" || showCommanderZones.value)
 ));
 const localDeckOptions = computed(() => props.localDecks.map((deck) => ({
   id: deck._id,
@@ -1664,9 +1704,21 @@ function millOpponentCard() {
 }
 
 function moveCard(card, zone, position = null) {
+  if (!canMoveCardToZone(card, zone)) {
+    combatError.value = isInstantOrSorcery(card)
+      ? "Instants and sorceries cannot be moved to play areas."
+      : isLandCard(card) && zone === "stack"
+        ? "Lands are played directly to the battlefield."
+        : isHandZone(card.zone) && zone === "combat"
+          ? "Move cards from hand to the battlefield before combat."
+        : "Cast this card to the stack before moving it to the battlefield.";
+    return;
+  }
   if (isLiveGame.value) {
-    const canMoveToGraveyard = zone === "graveyard" && canMoveLiveCardsToGraveyard.value;
-    if ((!canUseLiveGameActions.value && !canMoveToGraveyard) || card.owner !== "local") return;
+    const canMoveToGraveyard = zone === "graveyard" && card.zone !== "stack" && card.owner === "local" &&
+      canMoveLiveCardsToGraveyard.value;
+    if ((!canUseLiveGameActions.value && !canMoveToGraveyard) ||
+      (card.owner !== "local" && card.zone !== "stack")) return;
     if (card.zone !== zone) {
       for (const member of getGroupMembers(card)) clearCombatDraftsForCard(member);
     }
@@ -1675,6 +1727,11 @@ function moveCard(card, zone, position = null) {
   }
   if (!cardsInZones.value.includes(card)) return;
   const groupCards = getGroupMembers(card);
+  const invalidGroupMember = groupCards.find((member) => !canMoveCardToZone(member, zone));
+  if (invalidGroupMember) {
+    moveCard(invalidGroupMember, zone, position);
+    return;
+  }
   if (groupCards.includes(groupSelection.value)) groupSelection.value = null;
 
   for (const movedCard of groupCards) {
@@ -1687,6 +1744,7 @@ function moveCard(card, zone, position = null) {
       removeCardFromGroup(movedCard);
       continue;
     }
+    movedCard.stackOrder = zone === "stack" ? ++nextStackOrder : null;
     if (zone === "library") {
       moveLocalCardToZone(movedCard, zone, movedCard.zone);
       library.value.push(movedCard);
@@ -1716,8 +1774,9 @@ function removeCardFromCollections(card) {
 }
 
 function startCardDrag(card, event) {
-  const canDrag = (canUseLiveGameActions.value || canMoveLiveCardsToGraveyard.value) &&
-    (!multiplayerMode.value || card.owner === "local");
+  const canDrag = (canUseLiveGameActions.value ||
+    (card.zone !== "stack" && card.owner === "local" && canMoveLiveCardsToGraveyard.value)) &&
+    (!multiplayerMode.value || card.owner === "local" || card.zone === "stack");
   draggedCardId.value = canDrag ? card.gameId : null;
   draggedCardElement.value = canDrag ? event.currentTarget : null;
   const draggedGroup = event.currentTarget.closest(".card-group") || event.currentTarget;
@@ -1741,9 +1800,22 @@ function dropOnZone(zone, event) {
     return;
   }
   const card = cardsInZones.value.find((item) => item.gameId === draggedCardId.value);
-  if (card) moveCard(card, zone, event && ["battlefield", "opponent-battlefield"].includes(zone)
-    ? getBattlefieldDropPosition(event)
-    : null);
+  if (card) {
+    const position = event && isBattlefieldZone(zone) ? getBattlefieldDropPosition(event) : null;
+    if (isPlayArea(zone) && isHandZone(card.zone)) {
+      if (isInstantOrSorcery(card)) {
+        combatError.value = "Instants and sorceries cannot be dropped in play areas. Cast them to the stack instead.";
+      } else if (zone === "combat") {
+        combatError.value = "Move cards from hand to the battlefield before combat.";
+      } else if (!isLandCard(card)) {
+        moveCard(card, "stack");
+      } else {
+        moveCard(card, zone, event && isBattlefieldZone(zone) ? getBattlefieldDropPosition(event) : null);
+      }
+    } else {
+      moveCard(card, zone, position);
+    }
+  }
   clearDraggedCard();
 }
 
@@ -1946,11 +2018,21 @@ function dropOnCard(card, event) {
     return;
   }
   if (draggedCardId.value === card.gameId) {
-    if (["battlefield", "opponent-battlefield"].includes(card.zone)) {
+    if (isBattlefieldZone(card.zone)) {
       dropOnZone(card.zone, event);
     } else {
       clearDraggedCard();
     }
+    return;
+  }
+  if (card.zone === "stack") {
+    dropOnZone("stack", event);
+    return;
+  }
+  const draggedCard = cardsInZones.value.find((item) => item.gameId === draggedCardId.value);
+  if (isPlayArea(card.zone) && draggedCard &&
+    (isHandZone(draggedCard.zone) || draggedCard.zone === "stack")) {
+    dropOnZone(card.zone, event);
     return;
   }
   groupCards(draggedCardId.value, card.gameId);
@@ -2193,7 +2275,7 @@ function changeFormat(nextFormat) {
                   ? "Waiting for your opponent to keep their hand"
                   : "Draw and keep your opening hand"
                 : liveDisplayFlow.hasPriority
-                  ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayPriorityPlayer?.isSelf
+                  ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step}${liveDisplayFlow.priorityKind === "stack" ? " · Stack response" : ""}${liveDisplayFlow.stackResolutionReadyId ? " · Top spell ready to move" : ""} · ${liveDisplayPriorityPlayer?.isSelf
                     ? `Your priority${liveDisplayFlow.priorityDeadlineAt ? ` · Auto-pass in ${prioritySecondsRemaining}s` : ""}`
                     : `${liveDisplayPriorityPlayer?.username || "Opponent"} has priority${liveDisplayFlow.priorityDeadlineAt
                       ? ` · Auto-pass in ${prioritySecondsRemaining}s`
@@ -2234,7 +2316,7 @@ function changeFormat(nextFormat) {
             :disabled="isLiveFlowBusy || isUndoPending"
             @click="submitLiveFlowAction('flow-hold-priority')"
           >
-            Hold priority
+            Extend timer
           </button>
           <button
             type="button"
@@ -2473,7 +2555,7 @@ function changeFormat(nextFormat) {
                   >
                     {{ card.faceDown ? "↑" : "↓" }}
                   </button>
-                  <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
+                  <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
                     <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
                     <select
@@ -2536,9 +2618,11 @@ function changeFormat(nextFormat) {
                     >
                       <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                     </select>
+                    <button v-if="isHandZone(card.zone) && isLandCard(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'battlefield'); closeCardActionMenu($event)">Play land</button>
+                    <button v-else-if="isHandZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'stack'); closeCardActionMenu($event)">Cast to stack</button>
                     <label :for="`move-${card.gameId}`">Move to</label>
-                    <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveLiveCardsToGraveyard" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
-                      <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="!canUseLiveGameActions && destination.key !== card.zone && destination.key !== 'graveyard'">
+                    <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveCardWithoutPriority(card, 'graveyard')" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
+                      <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="(!canUseLiveGameActions && destination.key !== card.zone && !canMoveCardWithoutPriority(card, destination.key)) || !canMoveCardToZone(card, destination.key)">
                         {{ destination.label }}
                       </option>
                     </select>
@@ -2572,6 +2656,66 @@ function changeFormat(nextFormat) {
             </div>
             <p v-else-if="zone.key !== 'opponent-combat'" class="opponent-zone-empty">No cards in this zone.</p>
           </section>
+        </div>
+      </section>
+
+      <section
+        v-if="stackCards.length || (draggedCardId && draggedCard && canMoveCardToZone(draggedCard, 'stack'))"
+        class="stack-zone"
+        :class="{ 'is-active-drop-target': draggedCardId && draggedCard?.zone !== 'stack' }"
+        aria-label="Shared stack"
+        @dragover="allowZoneDrop('stack', $event)"
+        @drop="handleZoneDrop('stack', $event)"
+      >
+        <header class="stack-zone-heading">
+          <strong>STACK</strong>
+          <span>{{ stackCards.length }} · newest on top</span>
+        </header>
+        <div v-if="!stackCards.length" class="stack-empty">Drop a spell here</div>
+        <div v-else class="stack-items">
+          <article
+            v-for="(card, index) in stackCards.slice().reverse()"
+            :key="card.gameId"
+            class="stack-item"
+            :class="{
+              'is-stack-top': index === 0,
+              'is-stack-ready': isLiveGame && card.gameId === liveGameFlow?.stackResolutionReadyId
+            }"
+            :draggable="canUseLiveGameActions || (card.zone !== 'stack' && card.owner === 'local' && canMoveLiveCardsToGraveyard)"
+            @dragstart="startCardDrag(card, $event)"
+            @dragend="clearDraggedCard"
+            @dragover.prevent.stop
+            @drop.prevent.stop="dropOnCard(card, $event)"
+          >
+            <img
+              v-if="!card.faceDown && displayedFace(card).imageUrl"
+              class="stack-item-image"
+              :src="displayedFace(card).imageUrl"
+              :alt="displayedFace(card).name || card.name"
+              loading="lazy"
+            />
+            <div v-else class="stack-item-image stack-item-card-back">{{ card.faceDown ? "Face-down card" : "No image" }}</div>
+            <div class="stack-item-details">
+              <strong>{{ card.faceDown ? "Face-down card" : card.name }}</strong>
+              <span v-if="!card.faceDown">{{ displayedFace(card).typeLine }}</span>
+              <span v-if="isLiveGame && card.gameId === liveGameFlow?.stackResolutionReadyId" class="stack-ready-badge">Ready to resolve</span>
+              <p v-if="!card.faceDown">{{ displayedFace(card).oracleText || "No Oracle text." }}</p>
+              <label :for="`stack-move-${card.gameId}`">Move to</label>
+              <select
+                :id="`stack-move-${card.gameId}`"
+                :value="card.zone"
+                :disabled="!canUseLiveGameActions"
+                @change="moveCard(card, $event.target.value); closeCardActionMenu($event)"
+              >
+                <option
+                  v-for="destination in availableZoneDefinitions"
+                  :key="destination.key"
+                  :value="destination.key"
+                  :disabled="!canMoveCardToZone(card, destination.key) || (!canUseLiveGameActions && destination.key !== card.zone)"
+                >{{ destination.label }}</option>
+              </select>
+            </div>
+          </article>
         </div>
       </section>
 
@@ -2739,7 +2883,7 @@ function changeFormat(nextFormat) {
                 >
                   {{ card.faceDown ? "↑" : "↓" }}
                 </button>
-                <details v-if="!multiplayerMode || card.owner === 'local'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
+                <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
                   <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
                   <select
@@ -2802,9 +2946,11 @@ function changeFormat(nextFormat) {
                   >
                     <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                   </select>
+                  <button v-if="isHandZone(card.zone) && isLandCard(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'battlefield'); closeCardActionMenu($event)">Play land</button>
+                  <button v-else-if="isHandZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'stack'); closeCardActionMenu($event)">Cast to stack</button>
                   <label :for="`move-${card.gameId}`">Move to</label>
-                  <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveLiveCardsToGraveyard" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
-                    <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="!canUseLiveGameActions && destination.key !== card.zone && destination.key !== 'graveyard'">
+                  <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveCardWithoutPriority(card, 'graveyard')" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
+                    <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="(!canUseLiveGameActions && destination.key !== card.zone && !canMoveCardWithoutPriority(card, destination.key)) || !canMoveCardToZone(card, destination.key)">
                       {{ destination.label }}
                     </option>
                   </select>

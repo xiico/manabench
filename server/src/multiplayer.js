@@ -9,9 +9,10 @@ const rooms = new Map();
 const userRooms = new Map();
 const pendingRoomUsers = new Set();
 const roomLifetimeMs = 2 * 60 * 60 * 1000;
-const priorityWindowMs = 5000;
+const phasePriorityWindowMs = 5000;
+const stackPriorityWindowMs = 30000;
 const maxGameHistoryEntries = 101;
-const playableZones = new Set(["hand", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
+const playableZones = new Set(["hand", "stack", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
 const cardAttributeZones = new Set(["battlefield", "combat"]);
 const faceDownZones = new Set(["hand", "battlefield", "combat", "exile"]);
 const concealedZones = new Set(["hand", "exile"]);
@@ -39,6 +40,14 @@ function isValidCounterName(name, kind) {
   if (kind === "standard") return cardCounterTypes.has(name);
   return typeof name === "string" && name.length > 0 && name.length <= 64 &&
     name.trim() === name && !/[\u0000-\u001f\u007f]/.test(name);
+}
+
+function isInstantOrSorcery(card) {
+  return /\b(?:instant|sorcery)\b/i.test(card.typeLine || "");
+}
+
+function isLandCard(card) {
+  return /\bLand\b/i.test(card.typeLine || "");
 }
 
 function cloneGameState(game) {
@@ -80,6 +89,10 @@ function restoreGameHistoryEntry(entry) {
   return game;
 }
 
+function priorityWindowDuration(flow) {
+  return flow.priorityKind === "stack" ? stackPriorityWindowMs : phasePriorityWindowMs;
+}
+
 function getRoomError(error, fallback) {
   if (error instanceof MultiplayerError) return error.message;
   console.error(fallback, error);
@@ -112,6 +125,7 @@ function makeCard(card, ownerId, zone) {
     groupId: null,
     groupOrder: null,
     position: null,
+    stackOrder: null,
     faceIndex: card.faceIndex || 0
   };
 }
@@ -149,12 +163,16 @@ function startGame(room) {
   room.game = {
     players,
     cards,
+    nextStackOrder: 0,
     format: room.format || (hasCommander ? "commander" : "constructed"),
     flow: {
       started: false,
       activePlayerId: startingPlayerId,
       priorityPlayerId: null,
       priorityDeadlineAt: null,
+      priorityKind: "phase",
+      stackPassCount: 0,
+      stackResolutionReadyId: null,
       turnNumber: 1,
       stepIndex: 0
     }
@@ -183,14 +201,47 @@ function assertGameActionControl(room, userId) {
   return player;
 }
 
-function pausePriorityWindow(room, userId) {
+function refreshPriorityWindow(room, userId) {
   const flow = room.game?.flow;
   if (!flow?.priorityDeadlineAt || flow.priorityPlayerId !== userId ||
-    flow.activePlayerId === userId) {
+    (flow.priorityKind !== "stack" && flow.activePlayerId === userId && !flow.stackResolutionReadyId)) {
     return false;
   }
-  flow.priorityDeadlineAt = null;
+  flow.priorityDeadlineAt = Date.now() + priorityWindowDuration(flow);
   return true;
+}
+
+function topStackCard(game) {
+  return game.cards
+    .filter((card) => card.zone === "stack")
+    .reduce((top, card) => !top || (card.stackOrder || 0) > (top.stackOrder || 0) ? card : top, null);
+}
+
+function beginStackPriority(game, playerId) {
+  game.flow.priorityPlayerId = playerId;
+  game.flow.priorityKind = "stack";
+  game.flow.priorityDeadlineAt = Date.now() + stackPriorityWindowMs;
+  game.flow.stackPassCount = 0;
+  game.flow.stackResolutionReadyId = null;
+}
+
+function passStackPriority(game, userId, now = Date.now()) {
+  const nextPlayer = game.players.find((player) => player.userId !== userId);
+  if (!nextPlayer) throw new Error("There is no opponent in this game.");
+  if (game.flow.stackPassCount === 0) {
+    game.flow.stackPassCount = 1;
+    game.flow.priorityPlayerId = nextPlayer.userId;
+    game.flow.priorityKind = "stack";
+    game.flow.priorityDeadlineAt = now + stackPriorityWindowMs;
+    return;
+  }
+
+  const top = topStackCard(game);
+  game.flow.stackResolutionReadyId = top?.gameId || null;
+  game.flow.stackPassCount = 0;
+  game.flow.priorityKind = "phase";
+  game.flow.priorityPlayerId = game.flow.activePlayerId;
+  game.flow.priorityDeadlineAt = Date.now() + phasePriorityWindowMs;
 }
 
 function setFlowStep(game, stepIndex) {
@@ -199,6 +250,8 @@ function setFlowStep(game, stepIndex) {
     ? game.flow.activePlayerId
     : null;
   game.flow.priorityDeadlineAt = null;
+  game.flow.priorityKind = "phase";
+  game.flow.stackPassCount = 0;
 }
 
 function advanceFlowStep(game) {
@@ -210,12 +263,18 @@ function advanceFlowStep(game) {
 
 function expirePriorityWindow(room, now = Date.now()) {
   const flow = room.game?.flow;
+  const hasStackPriority = flow?.priorityKind === "stack" && topStackCard(room.game);
   if (room.pendingUndo || !flow?.priorityDeadlineAt || flow.priorityDeadlineAt > now ||
-    !flowSteps[flow.stepIndex].hasPriority ||
-    flow.priorityPlayerId === flow.activePlayerId || room.status !== "ready") {
+    (!hasStackPriority && !flowSteps[flow.stepIndex].hasPriority) ||
+    (!hasStackPriority && flow.priorityPlayerId === flow.activePlayerId && !flow.stackResolutionReadyId) ||
+    room.status !== "ready") {
     return false;
   }
-  advanceFlowStep(room.game);
+  if (hasStackPriority) {
+    passStackPriority(room.game, flow.priorityPlayerId, now);
+  } else {
+    advanceFlowStep(room.game);
+  }
   recordGameHistory(room);
   room.revision += 1;
   room.lastActivity = now;
@@ -251,7 +310,7 @@ function publicGameSnapshot(room, game, viewerId) {
         gameId: card.gameId,
         ownerId: card.ownerId,
         isMine,
-        zone: (["battlefield", "combat"].includes(card.zone)
+        zone: card.zone === "stack" ? "stack" : (["battlefield", "combat"].includes(card.zone)
           ? card.controllerId || card.ownerId
           : card.ownerId) === viewerId ? card.zone : `opponent-${card.zone}`,
         name: hidden ? "Face-down card" : card.name,
@@ -274,7 +333,8 @@ function publicGameSnapshot(room, game, viewerId) {
         markedDamage: hidden ? 0 : card.markedDamage || 0,
         groupId: card.groupId,
         groupOrder: card.groupOrder,
-        position: card.position || null
+        position: card.position || null,
+        stackOrder: card.stackOrder ?? null
       };
     });
 
@@ -288,12 +348,14 @@ function publicGameSnapshot(room, game, viewerId) {
         activePlayerId: game.flow.activePlayerId,
         priorityPlayerId: game.flow.priorityPlayerId,
         priorityDeadlineAt: game.flow.priorityDeadlineAt,
-        priorityDurationMs: priorityWindowMs,
+        priorityKind: game.flow.priorityKind || "phase",
+        priorityDurationMs: priorityWindowDuration(game.flow),
+        stackResolutionReadyId: game.flow.stackResolutionReadyId || null,
         turnNumber: game.flow.turnNumber,
         phase: flowSteps[game.flow.stepIndex].phase,
         step: flowSteps[game.flow.stepIndex].step,
-        hasPriority: flowSteps[game.flow.stepIndex].hasPriority,
-        canAdvance: !flowSteps[game.flow.stepIndex].hasPriority &&
+        hasPriority: flowSteps[game.flow.stepIndex].hasPriority || game.flow.priorityKind === "stack",
+        canAdvance: !flowSteps[game.flow.stepIndex].hasPriority && game.flow.priorityKind !== "stack" &&
           game.flow.stepIndex < flowSteps.length - 1,
         canEndTurn: game.flow.stepIndex === flowSteps.length - 1
       }
@@ -431,7 +493,7 @@ function peekLibrary(room, userId, action, count) {
       faceIndex: card.faceIndex
     };
   });
-  if (pausePriorityWindow(room, userId)) {
+  if (refreshPriorityWindow(room, userId)) {
     room.revision += 1;
     room.lastActivity = Date.now();
   }
@@ -584,8 +646,11 @@ function applyAction(room, userId, action) {
   const handSetupActions = ["opening-hand", "keep-hand"];
   const flowActions = ["flow-advance", "flow-pass-priority", "flow-hold-priority", "flow-end-turn"];
   const movingOwnCardToGraveyard = action.type === "move" && action.zone === "graveyard";
+  const movingStackCard = action.type === "move" && game.cards.some((card) =>
+    card.gameId === action.gameId && card.zone === "stack"
+  );
   if (!handSetupActions.includes(action.type) && !flowActions.includes(action.type) &&
-    !movingOwnCardToGraveyard) {
+    (!movingOwnCardToGraveyard || movingStackCard)) {
     assertGameActionControl(room, userId);
   }
 
@@ -629,7 +694,7 @@ function applyAction(room, userId, action) {
       if (game.flow.activePlayerId !== userId) {
         throw new Error("Only the active player can control the game flow.");
       }
-      if (flowSteps[game.flow.stepIndex].hasPriority) {
+      if (flowSteps[game.flow.stepIndex].hasPriority || game.flow.priorityKind === "stack") {
         throw new Error("Pass priority before advancing this step.");
       }
       advanceFlowStep(game);
@@ -637,15 +702,18 @@ function applyAction(room, userId, action) {
     }
     case "flow-pass-priority": {
       if (!game.flow.started) throw new Error("Both players must keep their opening hands first.");
-      if (!flowSteps[game.flow.stepIndex].hasPriority ||
+      if ((!flowSteps[game.flow.stepIndex].hasPriority && game.flow.priorityKind !== "stack") ||
         game.flow.priorityPlayerId !== userId) {
         throw new Error("You do not have priority.");
       }
-      if (userId === game.flow.activePlayerId) {
+      if (game.flow.priorityKind === "stack" && topStackCard(game)) {
+        passStackPriority(game, userId);
+      } else if (userId === game.flow.activePlayerId) {
         const opponent = game.players.find((playerState) => playerState.userId !== userId);
         if (!opponent) throw new Error("There is no opponent in this game.");
         game.flow.priorityPlayerId = opponent.userId;
-        game.flow.priorityDeadlineAt = Date.now() + priorityWindowMs;
+        game.flow.priorityKind = "phase";
+        game.flow.priorityDeadlineAt = Date.now() + phasePriorityWindowMs;
       } else {
         advanceFlowStep(game);
       }
@@ -653,17 +721,19 @@ function applyAction(room, userId, action) {
     }
     case "flow-hold-priority":
       if (!game.flow.started || game.flow.priorityPlayerId !== userId ||
-        userId === game.flow.activePlayerId || !game.flow.priorityDeadlineAt) {
+        (game.flow.priorityKind !== "stack" && userId === game.flow.activePlayerId &&
+          !game.flow.stackResolutionReadyId) ||
+        !game.flow.priorityDeadlineAt) {
         throw new Error("You do not have a timed priority window to hold.");
       }
-      game.flow.priorityDeadlineAt = null;
+      game.flow.priorityDeadlineAt = Date.now() + priorityWindowDuration(game.flow);
       break;
     case "flow-end-turn": {
       if (!game.flow.started) throw new Error("Both players must keep their opening hands first.");
       if (game.flow.activePlayerId !== userId) {
         throw new Error("Only the active player can control the game flow.");
       }
-      const hasPriority = flowSteps[game.flow.stepIndex].hasPriority &&
+      const hasPriority = (flowSteps[game.flow.stepIndex].hasPriority || game.flow.priorityKind === "stack") &&
         game.flow.priorityPlayerId === userId;
       const isCleanup = game.flow.stepIndex === flowSteps.length - 1 &&
         game.flow.priorityPlayerId === null;
@@ -777,7 +847,7 @@ function applyAction(room, userId, action) {
         action.position.x < 0 || action.position.x > 100 || action.position.y < 0 || action.position.y > 100)) {
         throw new Error("Invalid battlefield position.");
       }
-      if (!card || card.ownerId !== userId ||
+      if (!card || (card.ownerId !== userId && card.zone !== "stack") ||
         (!playableZones.has(action.zone) && !opponentBattlefield)) {
         throw new Error("This card cannot be moved there.");
       }
@@ -791,6 +861,25 @@ function applyAction(room, userId, action) {
         (member.groupOrder ?? 0) < (card.groupOrder ?? 0)
       );
       const movingMembers = isAttachedCard ? [card] : members;
+      const movingFromStack = movingMembers.some((member) => member.zone === "stack");
+      const destination = opponentBattlefield ? "battlefield" : action.zone;
+      for (const member of movingMembers) {
+        if (["battlefield", "combat"].includes(destination) && isInstantOrSorcery(member)) {
+          throw new Error("Instants and sorceries cannot be moved to play areas.");
+        }
+        if (member.zone === "hand" && destination === "battlefield" && !isLandCard(member)) {
+          throw new Error("Cast this card to the stack before moving it to the battlefield.");
+        }
+        if (member.zone === "hand" && destination === "combat") {
+          throw new Error("Move cards from hand to the battlefield before combat.");
+        }
+        if (member.zone === "hand" && destination === "stack" && isLandCard(member)) {
+          throw new Error("Lands are played directly to the battlefield.");
+        }
+        if (destination === "stack" && isLandCard(member)) {
+          throw new Error("Lands cannot be put on the stack.");
+        }
+      }
       if (isAttachedCard) {
         card.groupId = null;
         card.groupOrder = null;
@@ -800,23 +889,40 @@ function applyAction(room, userId, action) {
           remaining.groupOrder = null;
         }
       }
-      const destination = opponentBattlefield ? "battlefield" : action.zone;
       for (const member of movingMembers) {
+        const movedFromStack = member.zone === "stack";
         if (member.zone !== destination) clearCombatLinksForCard(game, member);
         if (member.isToken && !["battlefield", "combat"].includes(destination)) {
           removeGameCard(game, member);
           continue;
         }
         moveGameCardToZone(member, destination);
+        member.stackOrder = destination === "stack" ? ++game.nextStackOrder : null;
         if (hasPosition && destination === "battlefield") member.position = action.position;
         member.controllerId = ["battlefield", "combat"].includes(destination)
-          ? opponentId || userId
+          ? opponentId || (movedFromStack ? member.ownerId : userId)
           : member.ownerId;
         const owner = playerState(room, member.ownerId);
         if (destination === "library") {
           if (!owner.library.includes(member.gameId)) owner.library.push(member.gameId);
         } else {
           owner.library = owner.library.filter((id) => id !== member.gameId);
+        }
+      }
+      if (destination === "stack") {
+        const opponent = game.players.find((playerState) => playerState.userId !== userId);
+        if (!opponent) throw new Error("There is no opponent in this game.");
+        beginStackPriority(game, opponent.userId);
+      } else if (movingFromStack) {
+        game.flow.stackPassCount = 0;
+        game.flow.stackResolutionReadyId = null;
+        game.flow.priorityPlayerId = game.flow.activePlayerId;
+        if (topStackCard(game)) {
+          game.flow.priorityKind = "stack";
+          game.flow.priorityDeadlineAt = Date.now() + stackPriorityWindowMs;
+        } else {
+          game.flow.priorityKind = "phase";
+          game.flow.priorityDeadlineAt = null;
         }
       }
       break;
@@ -1017,8 +1123,13 @@ function applyAction(room, userId, action) {
       throw new Error("Unsupported game action.");
   }
 
+  if (action.type !== "flow-pass-priority" && action.type !== "flow-hold-priority" &&
+    game.flow.priorityKind === "stack") {
+    game.flow.stackPassCount = 0;
+    game.flow.stackResolutionReadyId = null;
+  }
   if (action.type !== "flow-pass-priority" && action.type !== "flow-hold-priority") {
-    pausePriorityWindow(room, userId);
+    refreshPriorityWindow(room, userId);
   }
   recordGameHistory(room);
   room.revision += 1;
