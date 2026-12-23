@@ -866,13 +866,21 @@ test("the opponent can extend priority but the response timeout remains active",
   applyAction(room, opponentId, { type: "flow-hold-priority" });
   assert.equal(room.game.flow.priorityPlayerId, opponentId);
   assert.ok(room.game.flow.priorityDeadlineAt > originalDeadline);
-  assert.ok(room.game.flow.priorityDeadlineAt - Date.now() > 119000);
-  assert.equal(publicState(room, activePlayerId).game.flow.priorityDurationMs, 120000);
+  assert.ok(room.game.flow.priorityDeadlineAt - Date.now() > 179000);
+  assert.equal(publicState(room, activePlayerId).game.flow.priorityDurationMs, 180000);
+  assert.equal(publicState(room, activePlayerId).game.flow.priorityHeld, true);
   assert.equal(expirePriorityWindow(room, originalDeadline), false);
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Upkeep");
-  applyAction(room, opponentId, { type: "flow-pass-priority" });
+  const heldDeadline = room.game.flow.priorityDeadlineAt;
+  applyAction(room, opponentId, { type: "life", amount: 1 });
+  assert.equal(room.game.flow.priorityDeadlineAt, heldDeadline);
+  assert.equal(publicState(room, activePlayerId).game.flow.priorityDurationMs, 180000);
+  assert.equal(publicState(room, activePlayerId).game.flow.priorityHeld, true);
+  assert.equal(expirePriorityWindow(room, heldDeadline - 1), false);
+  assert.equal(expirePriorityWindow(room, heldDeadline), true);
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Draw step");
   assert.equal(publicState(room, activePlayerId).game.flow.priorityDurationMs, 5000);
+  assert.equal(publicState(room, activePlayerId).game.flow.priorityHeld, false);
 });
 
 test("the active player can end their turn only with priority or during cleanup", () => {

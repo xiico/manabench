@@ -493,9 +493,14 @@ const canPassLivePriority = computed(() => Boolean(liveGameFlow.value?.started &
   livePriorityPlayer.value?.isSelf && !isLiveUndoPreviewing.value));
 const canEndLiveTurn = computed(() => Boolean(canControlLiveFlow.value &&
   (canPassLivePriority.value || (liveGameFlow.value?.canEndTurn && !liveGameFlow.value?.hasPriority))));
+const priorityCountdownVisible = computed(() => !liveGameFlow.value?.priorityHeld ||
+  priorityTimeRemainingMs.value <= 60_000);
 const priorityTimeProgress = computed(() => {
   const duration = liveGameFlow.value?.priorityDurationMs || 0;
-  return duration ? Math.min(1, Math.max(0, priorityTimeRemainingMs.value / duration)) : 0;
+  const displayDuration = liveGameFlow.value?.priorityHeld ? 60_000 : duration;
+  return displayDuration
+    ? Math.min(1, Math.max(0, priorityTimeRemainingMs.value / displayDuration))
+    : 0;
 });
 const hasDrawnOpeningHand = computed(() => isLiveGame.value
   ? Boolean(liveOwnPlayer.value?.openingHandDrawn)
@@ -2277,16 +2282,16 @@ function changeFormat(nextFormat) {
                   : "Draw and keep your opening hand"
                 : liveDisplayFlow.hasPriority
                   ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step}${liveDisplayFlow.priorityKind === "stack" ? " · Stack response" : ""} · ${liveDisplayPriorityPlayer?.isSelf
-                    ? `Your priority${liveDisplayFlow.priorityDeadlineAt ? ` · Auto-pass in ${prioritySecondsRemaining}s` : ""}`
+                    ? `Your priority${liveDisplayFlow.priorityDeadlineAt && priorityCountdownVisible ? ` · Auto-pass in ${prioritySecondsRemaining}s` : ""}`
                     : `${liveDisplayPriorityPlayer?.username || "Opponent"} has priority${liveDisplayFlow.priorityDeadlineAt
-                      ? ` · Auto-pass in ${prioritySecondsRemaining}s`
+                      ? (priorityCountdownVisible ? ` · Auto-pass in ${prioritySecondsRemaining}s` : "")
                       : " · Priority held"}`}`
                   : `${liveDisplayFlow.phase} · ${liveDisplayFlow.step} · ${liveDisplayFlowPlayer?.isSelf
                     ? "Your turn"
                     : `Waiting for ${liveDisplayFlowPlayer?.username || "opponent"} to advance`}` }}
             </strong>
             <span
-              v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
+              v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt && priorityCountdownVisible"
               class="priority-timer"
               :style="{ '--priority-progress': priorityTimeProgress }"
               role="img"
@@ -2314,7 +2319,7 @@ function changeFormat(nextFormat) {
           <button
             v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt && liveGameFlow.priorityPlayerId !== liveGameFlow.activePlayerId"
             type="button"
-            :disabled="isLiveFlowBusy || isUndoPending"
+            :disabled="liveGameFlow.priorityHeld || isLiveFlowBusy || isUndoPending"
             @click="submitLiveFlowAction('flow-hold-priority')"
           >
             Hold priority

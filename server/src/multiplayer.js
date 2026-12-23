@@ -11,7 +11,7 @@ const pendingRoomUsers = new Set();
 const roomLifetimeMs = 2 * 60 * 60 * 1000;
 const phasePriorityWindowMs = 5000;
 const stackPriorityWindowMs = 30000;
-const heldPriorityWindowMs = 2 * 60 * 1000;
+const heldPriorityWindowMs = 3 * 60 * 1000;
 const maxGameHistoryEntries = 101;
 const playableZones = new Set(["hand", "stack", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
 const cardAttributeZones = new Set(["battlefield", "combat"]);
@@ -212,11 +212,11 @@ function assertGameActionControl(room, userId) {
 
 function refreshPriorityWindow(room, userId) {
   const flow = room.game?.flow;
-  if (!flow?.priorityDeadlineAt || flow.priorityPlayerId !== userId ||
+  if (!flow?.priorityDeadlineAt || flow.priorityWindowDurationOverrideMs ||
+    flow.priorityPlayerId !== userId ||
     (flow.priorityKind !== "stack" && flow.activePlayerId === userId && !flow.stackResolutionReadyId)) {
     return false;
   }
-  flow.priorityWindowDurationOverrideMs = null;
   flow.priorityDeadlineAt = Date.now() + priorityWindowDuration(flow);
   return true;
 }
@@ -371,6 +371,7 @@ function publicGameSnapshot(room, game, viewerId) {
         priorityDeadlineAt: game.flow.priorityDeadlineAt,
         priorityKind: game.flow.priorityKind || "phase",
         priorityDurationMs: priorityWindowDuration(game.flow),
+        priorityHeld: Boolean(game.flow.priorityWindowDurationOverrideMs),
         stackResolutionReadyId: game.flow.stackResolutionReadyId || null,
         turnNumber: game.flow.turnNumber,
         phase: flowSteps[game.flow.stepIndex].phase,
