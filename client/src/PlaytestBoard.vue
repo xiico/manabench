@@ -2178,7 +2178,7 @@ function changePoison(owner, amount) {
 }
 
 function advanceLocalStep() {
-  if (localFlow.value.stepIndex >= turnSteps.length - 1) return;
+  if (stackCards.value.length || localFlow.value.stepIndex >= turnSteps.length - 1) return;
   const stepIndex = localFlow.value.stepIndex + 1;
   localFlow.value = {
     ...localFlow.value,
@@ -2196,6 +2196,7 @@ function passLocalPriority() {
 }
 
 function endLocalTurn() {
+  if (stackCards.value.length) return;
   const activePlayerId = localFlow.value.activePlayerId === "local" ? "opponent" : "local";
   localFlow.value = {
     activePlayerId,
@@ -2275,7 +2276,7 @@ function changeFormat(nextFormat) {
                   ? "Waiting for your opponent to keep their hand"
                   : "Draw and keep your opening hand"
                 : liveDisplayFlow.hasPriority
-                  ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step}${liveDisplayFlow.priorityKind === "stack" ? " · Stack response" : ""}${liveDisplayFlow.stackResolutionReadyId ? " · Top spell ready to move" : ""} · ${liveDisplayPriorityPlayer?.isSelf
+                  ? `${liveDisplayFlow.phase} · ${liveDisplayFlow.step}${liveDisplayFlow.priorityKind === "stack" ? " · Stack response" : ""} · ${liveDisplayPriorityPlayer?.isSelf
                     ? `Your priority${liveDisplayFlow.priorityDeadlineAt ? ` · Auto-pass in ${prioritySecondsRemaining}s` : ""}`
                     : `${liveDisplayPriorityPlayer?.username || "Opponent"} has priority${liveDisplayFlow.priorityDeadlineAt
                       ? ` · Auto-pass in ${prioritySecondsRemaining}s`
@@ -2311,12 +2312,12 @@ function changeFormat(nextFormat) {
             Next step
           </button>
           <button
-            v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt"
+            v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt && liveGameFlow.priorityPlayerId !== liveGameFlow.activePlayerId"
             type="button"
             :disabled="isLiveFlowBusy || isUndoPending"
             @click="submitLiveFlowAction('flow-hold-priority')"
           >
-            Extend timer
+            Hold priority
           </button>
           <button
             type="button"
@@ -2336,8 +2337,8 @@ function changeFormat(nextFormat) {
         </div>
         <div class="turn-flow-actions">
           <button v-if="localDisplayFlow.hasPriority" type="button" @click="passLocalPriority">Pass priority</button>
-          <button v-if="localFlow.stepIndex < turnSteps.length - 1" type="button" @click="advanceLocalStep">Next step</button>
-          <button type="button" @click="endLocalTurn">End turn</button>
+          <button v-if="localFlow.stepIndex < turnSteps.length - 1" type="button" :disabled="stackCards.length > 0" @click="advanceLocalStep">Next step</button>
+          <button type="button" :disabled="stackCards.length > 0" @click="endLocalTurn">End turn</button>
         </div>
       </div>
     </div>
@@ -2660,26 +2661,22 @@ function changeFormat(nextFormat) {
       </section>
 
       <section
-        v-if="stackCards.length || (draggedCardId && draggedCard && canMoveCardToZone(draggedCard, 'stack'))"
+        v-if="stackCards.length"
         class="stack-zone"
-        :class="{ 'is-active-drop-target': draggedCardId && draggedCard?.zone !== 'stack' }"
-        aria-label="Shared stack"
-        @dragover="allowZoneDrop('stack', $event)"
-        @drop="handleZoneDrop('stack', $event)"
+        aria-label="Spells on the stack"
       >
-        <header class="stack-zone-heading">
-          <strong>STACK</strong>
-          <span>{{ stackCards.length }} · newest on top</span>
-        </header>
-        <div v-if="!stackCards.length" class="stack-empty">Drop a spell here</div>
-        <div v-else class="stack-items">
+        <div
+          class="stack-items"
+          :style="{ marginLeft: `${-(stackCards.length - 1) * 14}px`, marginTop: `${-(stackCards.length - 1) * 10}px` }"
+        >
           <article
             v-for="(card, index) in stackCards.slice().reverse()"
             :key="card.gameId"
             class="stack-item"
-            :class="{
-              'is-stack-top': index === 0,
-              'is-stack-ready': isLiveGame && card.gameId === liveGameFlow?.stackResolutionReadyId
+            :class="{ 'is-stack-top': index === 0 }"
+            :style="{
+              transform: `translate(${(stackCards.length - index - 1) * 28}px, ${(stackCards.length - index - 1) * 20}px)`,
+              zIndex: stackCards.length - index
             }"
             :draggable="canUseLiveGameActions || (card.zone !== 'stack' && card.owner === 'local' && canMoveLiveCardsToGraveyard)"
             @dragstart="startCardDrag(card, $event)"
@@ -2694,12 +2691,9 @@ function changeFormat(nextFormat) {
               :alt="displayedFace(card).name || card.name"
               loading="lazy"
             />
-            <div v-else class="stack-item-image stack-item-card-back">{{ card.faceDown ? "Face-down card" : "No image" }}</div>
-            <div class="stack-item-details">
-              <strong>{{ card.faceDown ? "Face-down card" : card.name }}</strong>
-              <span v-if="!card.faceDown">{{ displayedFace(card).typeLine }}</span>
-              <span v-if="isLiveGame && card.gameId === liveGameFlow?.stackResolutionReadyId" class="stack-ready-badge">Ready to resolve</span>
-              <p v-if="!card.faceDown">{{ displayedFace(card).oracleText || "No Oracle text." }}</p>
+            <div v-else class="stack-item-image stack-item-card-back">{{ card.faceDown ? "Face-down card" : "No card art" }}</div>
+            <details class="game-card-tools stack-card-tools" @click="closeCardActionMenu">
+              <summary :aria-label="`Actions for ${card.faceDown ? 'face-down card' : card.name}`">•••</summary>
               <label :for="`stack-move-${card.gameId}`">Move to</label>
               <select
                 :id="`stack-move-${card.gameId}`"
@@ -2714,7 +2708,7 @@ function changeFormat(nextFormat) {
                   :disabled="!canMoveCardToZone(card, destination.key) || (!canUseLiveGameActions && destination.key !== card.zone)"
                 >{{ destination.label }}</option>
               </select>
-            </div>
+            </details>
           </article>
         </div>
       </section>

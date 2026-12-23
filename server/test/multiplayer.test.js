@@ -182,7 +182,7 @@ test("spells use the shared stack, land cards play directly, and instants stay o
   assert.equal(land.zone, "battlefield");
 });
 
-test("stack timeout passes priority twice and marks the top spell ready without resolving it", () => {
+test("stack timeout auto-passes twice and resolves the top spell", () => {
   const room = createRoom();
   startReadyGame(room);
   room.game.flow.started = true;
@@ -200,32 +200,55 @@ test("stack timeout passes priority twice and marks the top spell ready without 
   assert.equal(expirePriorityWindow(room, firstDeadline), true);
   assert.equal(room.game.flow.priorityPlayerId, "alpha");
   assert.equal(room.game.flow.priorityKind, "stack");
-  const activeDeadline = Date.now() + 1000;
-  room.game.flow.priorityDeadlineAt = activeDeadline;
-  applyAction(room, "alpha", { type: "life", amount: 1 });
-  const refreshedDeadline = room.game.flow.priorityDeadlineAt;
-  assert.ok(refreshedDeadline > activeDeadline);
-  assert.equal(expirePriorityWindow(room, activeDeadline), false);
-  applyAction(room, "alpha", { type: "flow-pass-priority" });
-  assert.equal(room.game.flow.priorityPlayerId, "bravo");
+  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 30000);
+  assert.equal(room.game.flow.stackPassCount, 1);
   const secondDeadline = room.game.flow.priorityDeadlineAt;
   assert.equal(expirePriorityWindow(room, secondDeadline), true);
 
-  assert.equal(spell.zone, "stack");
-  assert.equal(room.game.flow.stackResolutionReadyId, spell.gameId);
-  assert.equal(room.game.flow.priorityPlayerId, "alpha");
-  assert.equal(room.game.flow.priorityKind, "phase");
-  const resolutionDeadline = room.game.flow.priorityDeadlineAt;
-  assert.ok(resolutionDeadline > Date.now());
-  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 5000);
-  assert.equal(publicState(room, "alpha").game.flow.stackResolutionReadyId, spell.gameId);
-  assert.equal(expirePriorityWindow(room, resolutionDeadline), true);
-  assert.equal(spell.zone, "stack");
-  assert.equal(room.game.flow.stackResolutionReadyId, spell.gameId);
-
-  applyAction(room, "alpha", { type: "move", gameId: spell.gameId, zone: "battlefield" });
   assert.equal(spell.zone, "battlefield");
   assert.equal(room.game.flow.stackResolutionReadyId, null);
+  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  assert.equal(room.game.flow.priorityKind, "phase");
+  assert.equal(room.game.flow.priorityDeadlineAt, null);
+  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 5000);
+  assert.equal(publicState(room, "alpha").game.flow.stackResolutionReadyId, null);
+  assert.equal(expirePriorityWindow(room, Date.now() + 5000), false);
+});
+
+test("passing priority resolves each spell in order and prevents phase or turn progression", () => {
+  const room = createRoom();
+  room.players.alpha.deck.cards[0].quantity = 2;
+  room.players.bravo.deck.cards[0].quantity = 2;
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  room.game.flow.stepIndex = 0;
+
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const creature = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
+  applyAction(room, "alpha", { type: "move", gameId: creature.gameId, zone: "stack" });
+
+  applyAction(room, "bravo", { type: "draw", count: 1 });
+  const instant = room.game.cards.find((card) => card.ownerId === "bravo" && card.zone === "hand");
+  instant.typeLine = "Instant";
+  applyAction(room, "bravo", { type: "move", gameId: instant.gameId, zone: "stack" });
+
+  assert.throws(() => applyAction(room, "alpha", { type: "flow-advance" }), /Resolve all spells/);
+  assert.throws(() => applyAction(room, "alpha", { type: "flow-end-turn" }), /Resolve all spells/);
+
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
+  applyAction(room, "bravo", { type: "flow-pass-priority" });
+  assert.equal(instant.zone, "graveyard");
+  assert.equal(creature.zone, "stack");
+  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  assert.equal(room.game.flow.priorityKind, "stack");
+
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
+  applyAction(room, "bravo", { type: "flow-pass-priority" });
+  assert.equal(creature.zone, "battlefield");
+  assert.equal(room.game.flow.priorityKind, "phase");
+  assert.equal(room.game.cards.some((card) => card.zone === "stack"), false);
 });
 
 test("battlefield positions are validated, synchronized, and retained in combat", () => {
@@ -843,10 +866,13 @@ test("the opponent can extend priority but the response timeout remains active",
   applyAction(room, opponentId, { type: "flow-hold-priority" });
   assert.equal(room.game.flow.priorityPlayerId, opponentId);
   assert.ok(room.game.flow.priorityDeadlineAt > originalDeadline);
+  assert.ok(room.game.flow.priorityDeadlineAt - Date.now() > 119000);
+  assert.equal(publicState(room, activePlayerId).game.flow.priorityDurationMs, 120000);
   assert.equal(expirePriorityWindow(room, originalDeadline), false);
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Upkeep");
   applyAction(room, opponentId, { type: "flow-pass-priority" });
   assert.equal(publicState(room, activePlayerId).game.flow.step, "Draw step");
+  assert.equal(publicState(room, activePlayerId).game.flow.priorityDurationMs, 5000);
 });
 
 test("the active player can end their turn only with priority or during cleanup", () => {

@@ -11,6 +11,7 @@ const pendingRoomUsers = new Set();
 const roomLifetimeMs = 2 * 60 * 60 * 1000;
 const phasePriorityWindowMs = 5000;
 const stackPriorityWindowMs = 30000;
+const heldPriorityWindowMs = 2 * 60 * 1000;
 const maxGameHistoryEntries = 101;
 const playableZones = new Set(["hand", "stack", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
 const cardAttributeZones = new Set(["battlefield", "combat"]);
@@ -48,6 +49,12 @@ function isInstantOrSorcery(card) {
 
 function isLandCard(card) {
   return /\bLand\b/i.test(card.typeLine || "");
+}
+
+function resolvedSpellZone(card) {
+  return /\b(?:Artifact|Creature|Enchantment|Planeswalker|Battle)\b/i.test(card.typeLine || "")
+    ? "battlefield"
+    : "graveyard";
 }
 
 function cloneGameState(game) {
@@ -90,7 +97,8 @@ function restoreGameHistoryEntry(entry) {
 }
 
 function priorityWindowDuration(flow) {
-  return flow.priorityKind === "stack" ? stackPriorityWindowMs : phasePriorityWindowMs;
+  return flow.priorityWindowDurationOverrideMs ||
+    (flow.priorityKind === "stack" ? stackPriorityWindowMs : phasePriorityWindowMs);
 }
 
 function getRoomError(error, fallback) {
@@ -171,6 +179,7 @@ function startGame(room) {
       priorityPlayerId: null,
       priorityDeadlineAt: null,
       priorityKind: "phase",
+      priorityWindowDurationOverrideMs: null,
       stackPassCount: 0,
       stackResolutionReadyId: null,
       turnNumber: 1,
@@ -207,6 +216,7 @@ function refreshPriorityWindow(room, userId) {
     (flow.priorityKind !== "stack" && flow.activePlayerId === userId && !flow.stackResolutionReadyId)) {
     return false;
   }
+  flow.priorityWindowDurationOverrideMs = null;
   flow.priorityDeadlineAt = Date.now() + priorityWindowDuration(flow);
   return true;
 }
@@ -220,6 +230,7 @@ function topStackCard(game) {
 function beginStackPriority(game, playerId) {
   game.flow.priorityPlayerId = playerId;
   game.flow.priorityKind = "stack";
+  game.flow.priorityWindowDurationOverrideMs = null;
   game.flow.priorityDeadlineAt = Date.now() + stackPriorityWindowMs;
   game.flow.stackPassCount = 0;
   game.flow.stackResolutionReadyId = null;
@@ -232,16 +243,25 @@ function passStackPriority(game, userId, now = Date.now()) {
     game.flow.stackPassCount = 1;
     game.flow.priorityPlayerId = nextPlayer.userId;
     game.flow.priorityKind = "stack";
+    game.flow.priorityWindowDurationOverrideMs = null;
     game.flow.priorityDeadlineAt = now + stackPriorityWindowMs;
     return;
   }
 
   const top = topStackCard(game);
-  game.flow.stackResolutionReadyId = top?.gameId || null;
+  if (top) {
+    const destination = resolvedSpellZone(top);
+    clearCombatLinksForCard(game, top);
+    moveGameCardToZone(top, destination);
+    top.stackOrder = null;
+    if (destination === "battlefield") top.controllerId = top.ownerId;
+  }
   game.flow.stackPassCount = 0;
-  game.flow.priorityKind = "phase";
   game.flow.priorityPlayerId = game.flow.activePlayerId;
-  game.flow.priorityDeadlineAt = Date.now() + phasePriorityWindowMs;
+  game.flow.priorityKind = topStackCard(game) ? "stack" : "phase";
+  game.flow.priorityWindowDurationOverrideMs = null;
+  game.flow.priorityDeadlineAt = topStackCard(game) ? now + stackPriorityWindowMs : null;
+  game.flow.stackResolutionReadyId = null;
 }
 
 function setFlowStep(game, stepIndex) {
@@ -249,8 +269,9 @@ function setFlowStep(game, stepIndex) {
   game.flow.priorityPlayerId = flowSteps[stepIndex].hasPriority
     ? game.flow.activePlayerId
     : null;
-  game.flow.priorityDeadlineAt = null;
   game.flow.priorityKind = "phase";
+  game.flow.priorityDeadlineAt = null;
+  game.flow.priorityWindowDurationOverrideMs = null;
   game.flow.stackPassCount = 0;
 }
 
@@ -356,8 +377,10 @@ function publicGameSnapshot(room, game, viewerId) {
         step: flowSteps[game.flow.stepIndex].step,
         hasPriority: flowSteps[game.flow.stepIndex].hasPriority || game.flow.priorityKind === "stack",
         canAdvance: !flowSteps[game.flow.stepIndex].hasPriority && game.flow.priorityKind !== "stack" &&
+          !game.cards.some((card) => card.zone === "stack") &&
           game.flow.stepIndex < flowSteps.length - 1,
-        canEndTurn: game.flow.stepIndex === flowSteps.length - 1
+        canEndTurn: game.flow.stepIndex === flowSteps.length - 1 &&
+          !game.cards.some((card) => card.zone === "stack")
       }
     } : null
   };
@@ -694,6 +717,7 @@ function applyAction(room, userId, action) {
       if (game.flow.activePlayerId !== userId) {
         throw new Error("Only the active player can control the game flow.");
       }
+      if (topStackCard(game)) throw new Error("Resolve all spells before advancing this step.");
       if (flowSteps[game.flow.stepIndex].hasPriority || game.flow.priorityKind === "stack") {
         throw new Error("Pass priority before advancing this step.");
       }
@@ -706,6 +730,9 @@ function applyAction(room, userId, action) {
         game.flow.priorityPlayerId !== userId) {
         throw new Error("You do not have priority.");
       }
+      if (topStackCard(game) && game.flow.priorityKind !== "stack") {
+        throw new Error("Resolve all spells before passing phase priority.");
+      }
       if (game.flow.priorityKind === "stack" && topStackCard(game)) {
         passStackPriority(game, userId);
       } else if (userId === game.flow.activePlayerId) {
@@ -713,26 +740,30 @@ function applyAction(room, userId, action) {
         if (!opponent) throw new Error("There is no opponent in this game.");
         game.flow.priorityPlayerId = opponent.userId;
         game.flow.priorityKind = "phase";
+        game.flow.priorityWindowDurationOverrideMs = null;
         game.flow.priorityDeadlineAt = Date.now() + phasePriorityWindowMs;
       } else {
         advanceFlowStep(game);
       }
       break;
     }
-    case "flow-hold-priority":
+    case "flow-hold-priority": {
       if (!game.flow.started || game.flow.priorityPlayerId !== userId ||
         (game.flow.priorityKind !== "stack" && userId === game.flow.activePlayerId &&
           !game.flow.stackResolutionReadyId) ||
         !game.flow.priorityDeadlineAt) {
         throw new Error("You do not have a timed priority window to hold.");
       }
-      game.flow.priorityDeadlineAt = Date.now() + priorityWindowDuration(game.flow);
+      game.flow.priorityWindowDurationOverrideMs = heldPriorityWindowMs;
+      game.flow.priorityDeadlineAt = Date.now() + heldPriorityWindowMs;
       break;
+    }
     case "flow-end-turn": {
       if (!game.flow.started) throw new Error("Both players must keep their opening hands first.");
       if (game.flow.activePlayerId !== userId) {
         throw new Error("Only the active player can control the game flow.");
       }
+      if (topStackCard(game)) throw new Error("Resolve all spells before advancing the turn.");
       const hasPriority = (flowSteps[game.flow.stepIndex].hasPriority || game.flow.priorityKind === "stack") &&
         game.flow.priorityPlayerId === userId;
       const isCleanup = game.flow.stepIndex === flowSteps.length - 1 &&
@@ -919,9 +950,11 @@ function applyAction(room, userId, action) {
         game.flow.priorityPlayerId = game.flow.activePlayerId;
         if (topStackCard(game)) {
           game.flow.priorityKind = "stack";
+          game.flow.priorityWindowDurationOverrideMs = null;
           game.flow.priorityDeadlineAt = Date.now() + stackPriorityWindowMs;
         } else {
           game.flow.priorityKind = "phase";
+          game.flow.priorityWindowDurationOverrideMs = null;
           game.flow.priorityDeadlineAt = null;
         }
       }
@@ -1185,6 +1218,7 @@ function syncPriorityTimer(io, room) {
     room.priorityTimerDeadline = null;
     if (expirePriorityWindow(room)) {
       broadcastRoom(io, room);
+      syncPriorityTimer(io, room);
     } else {
       syncPriorityTimer(io, room);
     }
