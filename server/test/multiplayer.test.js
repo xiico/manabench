@@ -143,18 +143,22 @@ test("spells use the shared stack, land cards play directly, and instants stay o
   );
   applyAction(room, "alpha", { type: "move", gameId: creature.gameId, zone: "stack" });
   const creatureStackOrder = creature.stackOrder;
+  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
 
   applyAction(room, "bravo", { type: "draw", count: 1 });
   const instant = room.game.cards.find((card) => card.ownerId === "bravo" && card.zone === "hand");
   instant.typeLine = "Instant";
   applyAction(room, "bravo", { type: "move", gameId: instant.gameId, zone: "stack" });
   assert.ok(instant.stackOrder > creatureStackOrder);
+  assert.equal(room.game.flow.priorityPlayerId, "bravo");
   const publicStack = publicState(room, "bravo").game.cards
     .filter((card) => card.zone === "stack")
     .sort((first, second) => first.stackOrder - second.stackOrder);
   assert.deepEqual(publicStack.map((card) => card.gameId), [creature.gameId, instant.gameId]);
   assert.equal(publicState(room, "bravo").game.flow.priorityDurationMs, 30000);
   assert.equal(publicState(room, "bravo").game.flow.priorityKind, "stack");
+  applyAction(room, "bravo", { type: "flow-pass-priority" });
 
   assert.throws(
     () => applyAction(room, "alpha", { type: "move", gameId: instant.gameId, zone: "battlefield" }),
@@ -193,14 +197,14 @@ test("stack timeout auto-passes twice and resolves the top spell", () => {
   applyAction(room, "alpha", { type: "draw", count: 1 });
   const spell = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
   applyAction(room, "alpha", { type: "move", gameId: spell.gameId, zone: "stack" });
-  assert.equal(room.game.flow.priorityPlayerId, "bravo");
-  assert.equal(publicState(room, "bravo").game.flow.priorityDurationMs, 30000);
+  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 30000);
 
   const firstDeadline = room.game.flow.priorityDeadlineAt;
   assert.equal(expirePriorityWindow(room, firstDeadline), true);
-  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  assert.equal(room.game.flow.priorityPlayerId, "bravo");
   assert.equal(room.game.flow.priorityKind, "stack");
-  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 30000);
+  assert.equal(publicState(room, "bravo").game.flow.priorityDurationMs, 30000);
   assert.equal(room.game.flow.stackPassCount, 1);
   const secondDeadline = room.game.flow.priorityDeadlineAt;
   assert.equal(expirePriorityWindow(room, secondDeadline), true);
@@ -229,16 +233,18 @@ test("passing priority resolves each spell in order and prevents phase or turn p
   const creature = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
   applyAction(room, "alpha", { type: "move", gameId: creature.gameId, zone: "stack" });
 
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
   applyAction(room, "bravo", { type: "draw", count: 1 });
   const instant = room.game.cards.find((card) => card.ownerId === "bravo" && card.zone === "hand");
   instant.typeLine = "Instant";
   applyAction(room, "bravo", { type: "move", gameId: instant.gameId, zone: "stack" });
+  assert.equal(room.game.flow.priorityPlayerId, "bravo");
 
   assert.throws(() => applyAction(room, "alpha", { type: "flow-advance" }), /Resolve all spells/);
   assert.throws(() => applyAction(room, "alpha", { type: "flow-end-turn" }), /Resolve all spells/);
 
-  applyAction(room, "alpha", { type: "flow-pass-priority" });
   applyAction(room, "bravo", { type: "flow-pass-priority" });
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
   assert.equal(instant.zone, "graveyard");
   assert.equal(creature.zone, "stack");
   assert.equal(room.game.flow.priorityPlayerId, "alpha");
@@ -767,6 +773,122 @@ test("deathtouch attackers can assign one damage to each blocker", () => {
 
   assert.equal(blockers[0].markedDamage, 1);
   assert.equal(blockers[1].markedDamage, 1);
+});
+
+test("a spell on the stack can target either player or a face-up permanent", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  const activePlayerId = room.game.flow.activePlayerId;
+  room.game.flow.priorityPlayerId = activePlayerId;
+  const stackCard = room.game.cards.find((card) => card.ownerId === activePlayerId);
+  const permanent = room.game.cards.find((card) => card !== stackCard);
+  const faceDownCard = room.game.cards.find((card) => card !== stackCard && card !== permanent);
+  const handCard = room.game.cards.find((card) => card !== stackCard && card !== permanent && card !== faceDownCard);
+  stackCard.zone = "stack";
+  permanent.zone = "battlefield";
+  permanent.typeLine = "Creature";
+  faceDownCard.zone = "battlefield";
+  faceDownCard.typeLine = "Creature";
+  faceDownCard.faceDown = true;
+  handCard.zone = "hand";
+  handCard.typeLine = "Creature";
+
+  applyAction(room, activePlayerId, {
+    type: "stack-target",
+    gameId: stackCard.gameId,
+    targetId: `player:${activePlayerId}`
+  });
+  assert.equal(stackCard.stackTargetId, `player:${activePlayerId}`);
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  applyAction(room, activePlayerId, {
+    type: "stack-target",
+    gameId: stackCard.gameId,
+    targetId: `player:${opponentId}`
+  });
+  assert.equal(stackCard.stackTargetId, `player:${opponentId}`);
+  applyAction(room, activePlayerId, {
+    type: "stack-target",
+    gameId: stackCard.gameId,
+    targetId: permanent.gameId
+  });
+  assert.equal(stackCard.stackTargetId, permanent.gameId);
+  assert.equal(publicState(room, activePlayerId).game.cards.find((card) => card.gameId === stackCard.gameId).stackTargetId, permanent.gameId);
+  assert.throws(() => applyAction(room, activePlayerId, {
+    type: "stack-target",
+    gameId: stackCard.gameId,
+    targetId: faceDownCard.gameId
+  }), /face-up permanent/);
+  assert.throws(() => applyAction(room, activePlayerId, {
+    type: "stack-target",
+    gameId: stackCard.gameId,
+    targetId: handCard.gameId
+  }), /face-up permanent/);
+
+  applyAction(room, activePlayerId, { type: "stack-target", gameId: stackCard.gameId, targetId: "" });
+  assert.equal(stackCard.stackTargetId, null);
+});
+
+test("enchantments require a target and keep it after resolving", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  const enchantment = room.game.cards.find((card) => card.ownerId === "alpha");
+  const permanent = room.game.cards.find((card) => card.ownerId === "bravo");
+  enchantment.typeLine = "Enchantment - Aura";
+  permanent.typeLine = "Creature";
+  permanent.zone = "battlefield";
+  applyAction(room, "alpha", { type: "move", gameId: enchantment.gameId, zone: "stack" });
+
+  assert.throws(() => applyAction(room, "alpha", { type: "flow-pass-priority" }), /target/);
+  assert.equal(expirePriorityWindow(room, room.game.flow.priorityDeadlineAt), false);
+  assert.throws(() => applyAction(room, "alpha", {
+    type: "move",
+    gameId: enchantment.gameId,
+    zone: "battlefield"
+  }), /Choose a target/);
+
+  applyAction(room, "alpha", {
+    type: "stack-target",
+    gameId: enchantment.gameId,
+    targetId: permanent.gameId
+  });
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
+  applyAction(room, "bravo", { type: "flow-pass-priority" });
+  assert.equal(enchantment.zone, "battlefield");
+  assert.equal(enchantment.stackTargetId, permanent.gameId);
+});
+
+test("oracle text can create a response-able ability stack item without moving its source", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  const source = room.game.cards.find((card) => card.ownerId === "alpha");
+  source.zone = "battlefield";
+  source.controllerId = "alpha";
+  source.oracleText = "{T}: Draw a card.";
+
+  applyAction(room, "alpha", { type: "activate-ability", gameId: source.gameId });
+  const ability = room.game.cards.find((card) => card.isAbility);
+  assert.ok(ability);
+  assert.equal(ability.zone, "stack");
+  assert.equal(ability.abilitySourceId, source.gameId);
+  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  assert.equal(publicState(room, "bravo").game.cards.find((card) => card.gameId === ability.gameId).isAbility, true);
+  assert.throws(() => applyAction(room, "alpha", {
+    type: "move",
+    gameId: ability.gameId,
+    zone: "battlefield"
+  }), /resolve when both players pass priority/);
+
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
+  applyAction(room, "bravo", { type: "flow-pass-priority" });
+  assert.equal(room.game.cards.includes(ability), false);
+  assert.equal(source.zone, "battlefield");
 });
 
 test("Power and Toughness counters replace base stats in live combat", () => {

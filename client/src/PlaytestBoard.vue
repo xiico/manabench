@@ -114,6 +114,7 @@ function createGameCard(card, owner) {
     counterDraft: "+1/+1",
     counterNameDraft: "",
     attackTargetId: null,
+    stackTargetId: null,
     blockedAttackerId: null,
     damageAssignment: null,
     markedDamage: 0,
@@ -153,6 +154,14 @@ function isLandCard(card) {
   return /\bLand\b/i.test(card.typeLine || "");
 }
 
+function isEnchantment(card) {
+  return /\bEnchantment\b/i.test(card.typeLine || "");
+}
+
+function hasOracleText(card) {
+  return Boolean((displayedFace(card).oracleText || card.oracleText || "").trim());
+}
+
 function canMoveCardToZone(card, zone) {
   const destination = zone?.replace(/^opponent-/, "");
   if (isPlayArea(destination) && isInstantOrSorcery(card)) return false;
@@ -173,6 +182,7 @@ function resetCardForZoneChange(card) {
   card.faceDown = false;
   card.faceIndex = 0;
   card.attackTargetId = null;
+  card.stackTargetId = null;
   card.blockedAttackerId = null;
   card.damageAssignment = null;
   card.markedDamage = 0;
@@ -182,7 +192,9 @@ function moveLocalCardToZone(card, zone, previousZone = card.zone || "library") 
   const samePlayArea = isPlayArea(previousZone) && isPlayArea(zone);
   const preserveFaceDown = card.faceDown && isConcealedZone(previousZone) && isConcealedZone(zone);
   if (previousZone !== zone && !samePlayArea) {
+    const stackTargetId = previousZone === "stack" && zone === "battlefield" ? card.stackTargetId : null;
     resetCardForZoneChange(card);
+    card.stackTargetId = stackTargetId;
     if (preserveFaceDown) card.faceDown = true;
     card.position = null;
   }
@@ -288,6 +300,7 @@ function captureLocalGameState() {
         tapped: inPlayArea && card.tapped,
         counters: inPlayArea ? card.counters : [],
         attackTargetId: card.attackTargetId || null,
+        stackTargetId: card.stackTargetId || null,
         blockedAttackerId: card.blockedAttackerId || null,
         damageAssignment: card.damageAssignment || null,
         markedDamage: card.markedDamage || 0,
@@ -1434,6 +1447,63 @@ function attackTargetOptions(attacker) {
   return options;
 }
 
+function stackTargetOptions(stackCard) {
+  const ownPlayerId = isLiveGame.value ? liveOwnPlayer.value?.id : "local";
+  const opponentPlayerId = isLiveGame.value ? liveOpponent.value?.id : "opponent";
+  const options = [
+    ...(ownPlayerId ? [{ id: `player:${ownPlayerId}`, label: "You (player)" }] : []),
+    ...(opponentPlayerId ? [{ id: `player:${opponentPlayerId}`, label: `${liveOpponent.value?.username || "Opponent"} (player)` }] : [])
+  ];
+  for (const card of cardsInZones.value) {
+    if (card.gameId !== stackCard.gameId && isPlayArea(card.zone) && !card.faceDown &&
+      /\b(?:Artifact|Battle|Creature|Enchantment|Land|Planeswalker)\b/i.test(card.typeLine || "")) {
+      options.push({ id: card.gameId, label: `${card.name} — ${card.typeLine}` });
+    }
+  }
+  return options;
+}
+
+function setStackTarget(card, targetId) {
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "stack-target", gameId: card.gameId, targetId });
+    return;
+  }
+  if (!targetId && isEnchantment(card)) return;
+  card.stackTargetId = targetId || null;
+}
+
+function stackTargetLabel(card) {
+  const targetId = card.stackTargetId;
+  if (!targetId) return "No target";
+  if (targetId.startsWith("player:")) {
+    const playerId = targetId.slice("player:".length);
+    if (!isLiveGame.value) return playerId === "local" ? "You" : "Opponent";
+    return playerId === liveOwnPlayer.value?.id ? "You" : liveOpponent.value?.username || "Opponent";
+  }
+  return cardsInZones.value.find((target) => target.gameId === targetId)?.name || "Permanent";
+}
+
+function activateAbility(card) {
+  if (!isPlayArea(card.zone) || card.faceDown || !hasOracleText(card)) return;
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "activate-ability", gameId: card.gameId });
+    return;
+  }
+  const ability = createGameCard({
+    ...card,
+    name: `${card.name} - Ability`,
+    typeLine: "Ability"
+  }, card.owner);
+  ability.zone = "stack";
+  ability.isAbility = true;
+  ability.abilitySourceId = card.gameId;
+  ability.groupId = null;
+  ability.groupOrder = null;
+  ability.position = null;
+  ability.stackOrder = ++nextStackOrder;
+  cardsInZones.value.push(ability);
+}
+
 function attackTargetLabel(attacker) {
   const targetId = attacker.attackTargetId;
   if (!targetId) return "No target";
@@ -1709,6 +1779,10 @@ function millOpponentCard() {
 }
 
 function moveCard(card, zone, position = null) {
+  if (card.zone === "stack" && zone === "battlefield" && isEnchantment(card) && !card.stackTargetId) {
+    combatError.value = "Choose a target for the enchantment before moving it to the battlefield.";
+    return;
+  }
   if (!canMoveCardToZone(card, zone)) {
     combatError.value = isInstantOrSorcery(card)
       ? "Instants and sorceries cannot be moved to play areas."
@@ -2563,6 +2637,8 @@ function changeFormat(nextFormat) {
                   </button>
                   <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
+                    <button v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="activateAbility(card); closeCardActionMenu($event)">Activate ability</button>
+                    <span v-if="isEnchantment(card) && card.zone !== 'stack' && card.stackTargetId">Target: {{ stackTargetLabel(card) }}</span>
                     <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
                     <select
                       v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)"
@@ -2699,8 +2775,22 @@ function changeFormat(nextFormat) {
             <div v-else class="stack-item-image stack-item-card-back">{{ card.faceDown ? "Face-down card" : "No card art" }}</div>
             <details class="game-card-tools stack-card-tools" @click="closeCardActionMenu">
               <summary :aria-label="`Actions for ${card.faceDown ? 'face-down card' : card.name}`">•••</summary>
-              <label :for="`stack-move-${card.gameId}`">Move to</label>
+              <label v-if="!card.isAbility" :for="`stack-target-${card.gameId}`">Target</label>
               <select
+                v-if="!card.isAbility"
+                :id="`stack-target-${card.gameId}`"
+                :value="card.stackTargetId || ''"
+                :required="isEnchantment(card)"
+                :disabled="!canUseLiveGameActions || (isLiveGame && card.owner !== 'local')"
+                @change="setStackTarget(card, $event.target.value); closeCardActionMenu($event)"
+              >
+                <option value="" :disabled="isEnchantment(card)">Choose a target…</option>
+                <option v-for="target in stackTargetOptions(card)" :key="target.id" :value="target.id">{{ target.label }}</option>
+              </select>
+              <span v-if="card.isAbility">Ability from {{ card.name.replace(/ - Ability$/, '') }}</span>
+              <label v-if="!card.isAbility" :for="`stack-move-${card.gameId}`">Move to</label>
+              <select
+                v-if="!card.isAbility"
                 :id="`stack-move-${card.gameId}`"
                 :value="card.zone"
                 :disabled="!canUseLiveGameActions"
@@ -2884,6 +2974,8 @@ function changeFormat(nextFormat) {
                 </button>
                 <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
+                  <button v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="activateAbility(card); closeCardActionMenu($event)">Activate ability</button>
+                  <span v-if="isEnchantment(card) && card.zone !== 'stack' && card.stackTargetId">Target: {{ stackTargetLabel(card) }}</span>
                   <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
                   <select
                     v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)"

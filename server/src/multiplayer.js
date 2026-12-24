@@ -51,6 +51,10 @@ function isLandCard(card) {
   return /\bLand\b/i.test(card.typeLine || "");
 }
 
+function isEnchantment(card) {
+  return /\bEnchantment\b/i.test(card.typeLine || "");
+}
+
 function resolvedSpellZone(card) {
   return /\b(?:Artifact|Creature|Enchantment|Planeswalker|Battle)\b/i.test(card.typeLine || "")
     ? "battlefield"
@@ -127,6 +131,7 @@ function makeCard(card, ownerId, zone) {
     counterDraft: "+1/+1",
     counterNameDraft: "",
     attackTargetId: null,
+    stackTargetId: null,
     blockedAttackerId: null,
     damageAssignment: null,
     markedDamage: 0,
@@ -250,11 +255,16 @@ function passStackPriority(game, userId, now = Date.now()) {
 
   const top = topStackCard(game);
   if (top) {
-    const destination = resolvedSpellZone(top);
-    clearCombatLinksForCard(game, top);
-    moveGameCardToZone(top, destination);
-    top.stackOrder = null;
-    if (destination === "battlefield") top.controllerId = top.ownerId;
+    if (top.isAbility) {
+      removeGameCard(game, top);
+    } else {
+      const destination = resolvedSpellZone(top);
+      clearCombatLinksForCard(game, top);
+      if (destination !== "battlefield") top.stackTargetId = null;
+      moveGameCardToZone(top, destination);
+      top.stackOrder = null;
+      if (destination === "battlefield") top.controllerId = top.ownerId;
+    }
   }
   game.flow.stackPassCount = 0;
   game.flow.priorityPlayerId = game.flow.activePlayerId;
@@ -288,6 +298,7 @@ function expirePriorityWindow(room, now = Date.now()) {
   if (room.pendingUndo || !flow?.priorityDeadlineAt || flow.priorityDeadlineAt > now ||
     (!hasStackPriority && !flowSteps[flow.stepIndex].hasPriority) ||
     (!hasStackPriority && flow.priorityPlayerId === flow.activePlayerId && !flow.stackResolutionReadyId) ||
+    (hasStackPriority && isEnchantment(hasStackPriority) && !hasStackPriority.stackTargetId) ||
     room.status !== "ready") {
     return false;
   }
@@ -340,6 +351,8 @@ function publicGameSnapshot(room, game, viewerId) {
         oracleText: hidden ? "" : card.oracleText,
         faces: hidden ? [] : card.faces,
         isToken: Boolean(card.isToken),
+        isAbility: Boolean(card.isAbility),
+        abilitySourceId: card.abilitySourceId || null,
         faceIndex: hidden ? 0 : card.faceIndex,
         faceDown: card.faceDown,
         tapped: card.tapped,
@@ -349,6 +362,7 @@ function publicGameSnapshot(room, game, viewerId) {
         power: hidden ? null : card.power ?? null,
         toughness: hidden ? null : card.toughness ?? null,
         attackTargetId: hidden ? null : card.attackTargetId || null,
+        stackTargetId: hidden ? null : card.stackTargetId || null,
         blockedAttackerId: hidden ? null : card.blockedAttackerId || null,
         damageAssignment: hidden ? null : card.damageAssignment || null,
         markedDamage: hidden ? 0 : card.markedDamage || 0,
@@ -735,6 +749,10 @@ function applyAction(room, userId, action) {
         throw new Error("Resolve all spells before passing phase priority.");
       }
       if (game.flow.priorityKind === "stack" && topStackCard(game)) {
+        const top = topStackCard(game);
+        if (isEnchantment(top) && !top.stackTargetId) {
+          throw new Error("Choose a target for the enchantment before passing priority.");
+        }
         passStackPriority(game, userId);
       } else if (userId === game.flow.activePlayerId) {
         const opponent = game.players.find((playerState) => playerState.userId !== userId);
@@ -883,6 +901,7 @@ function applyAction(room, userId, action) {
         (!playableZones.has(action.zone) && !opponentBattlefield)) {
         throw new Error("This card cannot be moved there.");
       }
+      if (card.isAbility) throw new Error("Stack abilities resolve when both players pass priority.");
       const opponentId = opponentBattlefield
         ? Object.keys(room.players).find((id) => id !== userId)
         : null;
@@ -911,6 +930,10 @@ function applyAction(room, userId, action) {
         if (destination === "stack" && isLandCard(member)) {
           throw new Error("Lands cannot be put on the stack.");
         }
+        if (member.zone === "stack" && destination === "battlefield" &&
+          isEnchantment(member) && !member.stackTargetId) {
+          throw new Error("Choose a target for the enchantment before moving it to the battlefield.");
+        }
       }
       if (isAttachedCard) {
         card.groupId = null;
@@ -924,6 +947,7 @@ function applyAction(room, userId, action) {
       for (const member of movingMembers) {
         const movedFromStack = member.zone === "stack";
         if (member.zone !== destination) clearCombatLinksForCard(game, member);
+        if (movedFromStack && destination !== "stack" && destination !== "battlefield") member.stackTargetId = null;
         if (member.isToken && !["battlefield", "combat"].includes(destination)) {
           removeGameCard(game, member);
           continue;
@@ -942,9 +966,7 @@ function applyAction(room, userId, action) {
         }
       }
       if (destination === "stack") {
-        const opponent = game.players.find((playerState) => playerState.userId !== userId);
-        if (!opponent) throw new Error("There is no opponent in this game.");
-        beginStackPriority(game, opponent.userId);
+        beginStackPriority(game, userId);
       } else if (movingFromStack) {
         game.flow.stackPassCount = 0;
         game.flow.stackResolutionReadyId = null;
@@ -1038,6 +1060,65 @@ function applyAction(room, userId, action) {
       attacker.attackTargetId = action.targetId;
       attacker.damageAssignment = null;
       refreshMarkedDamage(game);
+      break;
+    }
+    case "stack-target": {
+      const stackCard = findCard(game, action.gameId);
+      if (!stackCard || stackCard.ownerId !== userId || stackCard.zone !== "stack" ||
+        typeof action.targetId !== "string") {
+        throw new Error("Only your spell on the stack can choose a target.");
+      }
+      if (action.targetId === "") {
+        if (isEnchantment(stackCard)) {
+          throw new Error("An enchantment on the stack must have a target.");
+        }
+        stackCard.stackTargetId = null;
+        break;
+      }
+      const targetPlayerId = action.targetId.startsWith("player:")
+        ? action.targetId.slice("player:".length)
+        : null;
+      const targetCard = targetPlayerId ? null : findCard(game, action.targetId);
+      const validPlayer = targetPlayerId && game.players.some((playerState) => playerState.userId === targetPlayerId);
+      const validPermanent = targetCard && ["battlefield", "combat"].includes(targetCard.zone) &&
+        !targetCard.faceDown && /\b(?:Artifact|Battle|Creature|Enchantment|Land|Planeswalker)\b/i.test(targetCard.typeLine || "");
+      if (!validPlayer && !validPermanent) {
+        throw new Error("Choose a player or a face-up permanent on the battlefield as the target.");
+      }
+      stackCard.stackTargetId = action.targetId;
+      break;
+    }
+    case "activate-ability": {
+      const source = findCard(game, action.gameId);
+      if (!source || source.ownerId !== userId || source.controllerId !== userId ||
+        !["battlefield", "combat"].includes(source.zone) || source.faceDown ||
+        typeof source.oracleText !== "string" || !source.oracleText.trim()) {
+        throw new Error("Choose your face-up permanent with oracle text to activate an ability.");
+      }
+      const ability = {
+        ...source,
+        gameId: randomUUID(),
+        name: `${source.name} - Ability`,
+        typeLine: "Ability",
+        ownerId: userId,
+        controllerId: userId,
+        zone: "stack",
+        isAbility: true,
+        abilitySourceId: source.gameId,
+        tapped: false,
+        counters: [],
+        attackTargetId: null,
+        stackTargetId: null,
+        blockedAttackerId: null,
+        damageAssignment: null,
+        markedDamage: 0,
+        groupId: null,
+        groupOrder: null,
+        position: null,
+        stackOrder: ++game.nextStackOrder
+      };
+      game.cards.push(ability);
+      beginStackPriority(game, userId);
       break;
     }
     case "combat-block": {
