@@ -19,6 +19,12 @@ import {
 import PlaytestBoard from "./PlaytestBoard.vue";
 import SharedDeckPage from "./SharedDeckPage.vue";
 import { copyText } from "./clipboard";
+import { parseImportText } from "./deckImport";
+import {
+  isLegendaryCreature,
+  normalizeCommanderSelection,
+  toggleCommanderSelection
+} from "./deckUtils";
 
 const sharedDeckId = window.location.pathname.match(/^\/decks\/([^/]+)\/?$/i)?.[1] || "";
 
@@ -66,6 +72,7 @@ const isLoadingDeckPreview = ref(false);
 
 const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
 const uniqueCards = computed(() => cards.value.length);
+const commanderCount = computed(() => cards.value.filter(card => card.isCommander).length);
 const shareUrl = computed(() => `${window.location.origin}/decks/${activeDeckId.value}`);
 const canChangePrint = computed(() => Boolean(
   user.value && activeDeckId.value && previewDeckCard.value && cards.value.includes(previewDeckCard.value)
@@ -211,10 +218,7 @@ function createDeckCard(card, quantity) {
 }
 
 function toggleCommander(card) {
-  const shouldMarkCommander = !card.isCommander;
-  for (const deckCard of cards.value) {
-    deckCard.isCommander = shouldMarkCommander && deckCard === card;
-  }
+  toggleCommanderSelection(cards.value, card);
 }
 
 function showCardPreview(card) {
@@ -326,36 +330,6 @@ function closeImport() {
   importDialog.value?.close();
 }
 
-function parseImportText(text) {
-  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  if (!lines.length) throw new Error("Paste at least one card name and count.");
-  if (lines.length > 250) throw new Error("Import up to 250 card names at a time.");
-
-  const entries = new Map();
-  for (const [index, line] of lines.entries()) {
-    const separator = line.lastIndexOf(",");
-    if (separator < 1) throw new Error(`Line ${index + 1}: use card-name, count.`);
-
-    const name = line.slice(0, separator).trim();
-    const countText = line.slice(separator + 1).trim();
-    if (!name || name.length > 120 || !/^\d+$/.test(countText)) {
-      throw new Error(`Line ${index + 1}: enter a card name and a whole-number count.`);
-    }
-    const count = Number(countText);
-    if (count < 1 || count > 99) {
-      throw new Error(`Line ${index + 1}: count must be between 1 and 99.`);
-    }
-
-    const key = name.toLocaleLowerCase();
-    const entry = entries.get(key);
-    if (entry && entry.quantity + count > 99) {
-      throw new Error(`Line ${index + 1}: total copies of ${name} cannot exceed 99.`);
-    }
-    entries.set(key, { name: entry?.name || name, quantity: (entry?.quantity || 0) + count });
-  }
-  return [...entries.values()];
-}
-
 async function importDeck() {
   importError.value = "";
   let entries;
@@ -416,7 +390,7 @@ async function selectDeck(event) {
     activeDeckId.value = deck._id;
     deckName.value = deck.name;
     deckStatus.value = deck.status || "draft";
-    cards.value = deck.cards;
+    cards.value = normalizeCommanderSelection(deck.cards);
     notice.value = `Loaded "${deck.name}".`;
   } catch (caught) {
     error.value = caught.message;
@@ -679,10 +653,13 @@ async function copyDeckToCollection(deckId) {
                 <strong>{{ card.name }}</strong>
                 <span>{{ card.typeLine }}</span>
                 <button
+                  v-if="isLegendaryCreature(card.typeLine)"
                   class="commander-toggle"
                   :class="{ 'is-commander': card.isCommander }"
                   type="button"
                   :aria-pressed="Boolean(card.isCommander)"
+                  :disabled="!card.isCommander && commanderCount >= 2"
+                  :title="!card.isCommander && commanderCount >= 2 ? 'You can select up to two commanders.' : undefined"
                   @click="toggleCommander(card)"
                 >
                   {{ card.isCommander ? "Commander" : "Set as commander" }}
@@ -839,7 +816,7 @@ async function copyDeckToCollection(deckId) {
         <button class="auth-close" type="button" aria-label="Close import" @click="closeImport">×</button>
         <p class="eyebrow">BUILD FROM A LIST</p>
         <h2>Import cards</h2>
-        <p class="import-description">Enter one card per line as <code>card-name, count</code>. Matching cards will replace the current list in a new draft deck.</p>
+        <p class="import-description">Paste one card per line in a supported format, such as <code>Card Name, count</code> or <code>count Card Name</code>. The format is detected automatically. Matching cards will replace the current list in a new draft deck.</p>
         <form class="import-form" @submit.prevent="importDeck">
           <label for="import-list">Card list</label>
           <textarea
@@ -847,7 +824,7 @@ async function copyDeckToCollection(deckId) {
             v-model="importText"
             rows="10"
             maxlength="30000"
-            placeholder="Lightning Bolt, 4&#10;Mountain, 20"
+            placeholder="Lightning Bolt, 4&#10;4 Mountain"
             :disabled="isImporting"
             required
           ></textarea>

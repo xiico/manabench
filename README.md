@@ -28,7 +28,7 @@ If startup reports an invalid MongoDB URI, check that `MONGODB_URI` is either un
 
 ## Import a decklist
 
-In the deck builder, select **Import** and paste one card per line in `card name, count` format, for example `Lightning Bolt, 4`. Matching Scryfall cards are added to a new draft deck; unmatched names are reported. Imports are limited to five requests per minute per IP address. Sign in and select **Save deck** to store the imported deck.
+In the deck builder, select **Import** and paste one card per line in either `card name, count` format (for example `Lightning Bolt, 4`) or `count card name` format (for example `4 Lightning Bolt`). The format is detected automatically; unsupported formats are reported. Matching Scryfall cards are added to a new draft deck; unmatched names are reported. Imports are limited to five requests per minute per IP address. Sign in and select **Save deck** to store the imported deck.
 
 ## Deploy to Heroku
 
