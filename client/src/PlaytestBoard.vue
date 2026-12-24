@@ -15,6 +15,8 @@ const multiplayerMode = ref(false);
 const multiplayerSocket = ref(null);
 const multiplayerRoom = ref(null);
 const liveDialog = ref(null);
+const lifeHistoryDialog = ref(null);
+const lifeHistory = ref([]);
 const libraryActionDialog = ref(null);
 const tokenDialog = ref(null);
 const pendingLibraryAction = ref(null);
@@ -46,6 +48,11 @@ const damageDrafts = ref({});
 let liveConnectionPromise = null;
 let soloGameBackup = null;
 let priorityCountdownInterval = null;
+let lifeHistoryTimer = null;
+let pendingLifeHistory = null;
+let nextLifeHistoryId = 0;
+let lastConfirmedLiveLife = null;
+let lastConfirmedLiveRoomCode = "";
 let liveHandRoomCode = "";
 let liveHandCardIds = null;
 let suppressNextLiveHandHighlight = false;
@@ -248,6 +255,7 @@ function groupZoneCards(cards) {
 
 const initialDeckState = createDeckState(props.deck.cards);
 const library = ref(initialDeckState.library);
+const cardsDrawnThisTurn = ref(0);
 const opponentLibrary = ref([]);
 const cardsInZones = ref(initialDeckState.commanderCards);
 const localDeck = ref(props.deck.id || props.deck.cards.length ? props.deck : null);
@@ -317,6 +325,7 @@ function captureLocalGameState() {
     opponentLife: opponentLife.value,
     poison: poison.value,
     opponentPoison: opponentPoison.value,
+    cardsDrawnThisTurn: cardsDrawnThisTurn.value,
     localFlow: localFlow.value,
     format: format.value,
     openingHandDrawn: openingHandDrawn.value,
@@ -372,6 +381,7 @@ function restoreLocalGameState(state) {
   opponentLife.value = state.opponentLife;
   poison.value = state.poison ?? 0;
   opponentPoison.value = state.opponentPoison ?? 0;
+  cardsDrawnThisTurn.value = state.cardsDrawnThisTurn ?? 0;
   localFlow.value = state.localFlow || { activePlayerId: "local", priorityPlayerId: null, turnNumber: 1, stepIndex: 0 };
   format.value = state.format;
   openingHandDrawn.value = state.openingHandDrawn;
@@ -413,18 +423,22 @@ function undoLocalActions(count = 1) {
   if (!Number.isInteger(count) || count < 1 || count > localHistory.value.index) return;
   const nextIndex = localHistory.value.index - count;
   const snapshot = localHistory.value.entries[nextIndex];
+  const previousLife = life.value;
   lastLocalHistorySnapshot = snapshot;
   localHistory.value = { ...localHistory.value, index: nextIndex };
   restoreLocalGameState(JSON.parse(snapshot));
+  if (life.value !== previousLife) recordLifeChange(life.value - previousLife);
 }
 
 function redoLocalAction() {
   if (!localRedoAvailable.value) return;
   const nextIndex = localHistory.value.index + 1;
   const snapshot = localHistory.value.entries[nextIndex];
+  const previousLife = life.value;
   lastLocalHistorySnapshot = snapshot;
   localHistory.value = { ...localHistory.value, index: nextIndex };
   restoreLocalGameState(JSON.parse(snapshot));
+  if (life.value !== previousLife) recordLifeChange(life.value - previousLife);
 }
 
 const zones = computed(() => zoneDefinitions.map((zone) => ({
@@ -609,6 +623,7 @@ async function selectLocalDeck(deckId) {
   selectedLocalDeckId.value = deckId;
   localDeck.value = null;
   library.value = [];
+  cardsDrawnThisTurn.value = 0;
   openingHandDrawn.value = false;
   mulliganCount.value = 0;
   openingHandKept.value = false;
@@ -681,6 +696,7 @@ function backupSoloGame() {
     life: life.value,
     poison: poison.value,
     opponentPoison: opponentPoison.value,
+    cardsDrawnThisTurn: cardsDrawnThisTurn.value,
     localFlow: localFlow.value,
     damageDrafts: JSON.parse(JSON.stringify(damageDrafts.value)),
     format: format.value,
@@ -703,6 +719,7 @@ function restoreSoloGame() {
   life.value = soloGameBackup.life;
   poison.value = soloGameBackup.poison;
   opponentPoison.value = soloGameBackup.opponentPoison;
+  cardsDrawnThisTurn.value = soloGameBackup.cardsDrawnThisTurn;
   localFlow.value = soloGameBackup.localFlow;
   damageDrafts.value = soloGameBackup.damageDrafts || {};
   format.value = soloGameBackup.format;
@@ -714,10 +731,40 @@ function restoreSoloGame() {
   soloGameBackup = null;
 }
 
+function recordLifeChange(change) {
+  if (pendingLifeHistory) {
+    pendingLifeHistory.change += change;
+  } else {
+    pendingLifeHistory = { change };
+  }
+  pendingLifeHistory.changedAt = Date.now();
+  if (lifeHistoryTimer) clearTimeout(lifeHistoryTimer);
+  lifeHistoryTimer = setTimeout(() => {
+    lifeHistory.value.unshift({
+      id: nextLifeHistoryId++,
+      change: pendingLifeHistory.change,
+      changedAt: pendingLifeHistory.changedAt
+    });
+    pendingLifeHistory = null;
+    lifeHistoryTimer = null;
+  }, 5000);
+}
+
+function openLifeHistory() {
+  lifeHistoryDialog.value?.showModal();
+}
+
+function formatLifeHistoryTime(timestamp) {
+  return new Date(timestamp).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+}
+
 function applyLiveRoomState(room) {
   const previousTurnNumber = multiplayerRoom.value?.game?.flow?.turnNumber;
   multiplayerRoom.value = room;
-  if (room.game?.flow?.turnNumber !== previousTurnNumber) damageDrafts.value = {};
+  if (room.game?.flow?.turnNumber !== previousTurnNumber) {
+    damageDrafts.value = {};
+    cardsDrawnThisTurn.value = 0;
+  }
   liveRoomCode.value = room.code;
 
   const pendingPreview = room.game?.undo?.pending?.preview;
@@ -762,6 +809,8 @@ function applyLiveRoomState(room) {
     multiplayerRoom.value = null;
     liveRoomCode.value = "";
     multiplayerMode.value = false;
+    lastConfirmedLiveLife = null;
+    lastConfirmedLiveRoomCode = "";
     liveDialog.value?.close();
     restoreSoloGame();
     opponentError.value = "The online game has ended.";
@@ -774,6 +823,13 @@ function applyLiveRoomState(room) {
   backupSoloGame();
   const self = room.players.find((player) => player.isSelf);
   if (!self) return;
+  if (!pendingPreview) {
+    if (lastConfirmedLiveRoomCode === room.code && lastConfirmedLiveLife !== null && self.life !== lastConfirmedLiveLife) {
+      recordLifeChange(self.life - lastConfirmedLiveLife);
+    }
+    lastConfirmedLiveLife = self.life;
+    lastConfirmedLiveRoomCode = room.code;
+  }
   const preview = pendingPreview || (liveUndoPreviewCode.value === room.code &&
     liveUndoPreview.value?.revision === room.revision ? liveUndoPreview.value : null);
   const displayPlayers = preview
@@ -1243,6 +1299,7 @@ function closeCardActionMenu(event) {
 onBeforeUnmount(() => {
   multiplayerSocket.value?.disconnect();
   if (priorityCountdownInterval) clearInterval(priorityCountdownInterval);
+  if (lifeHistoryTimer) clearTimeout(lifeHistoryTimer);
 });
 
 function selectOpponentDeck(deckId) {
@@ -1658,12 +1715,16 @@ async function applyCombatDamage(attacker) {
   combatError.value = "";
 }
 
-function drawCard(destination = "hand", source = library, highlight = true) {
+async function drawCard(destination = "hand", source = library, highlight = true, trackDraw = true) {
   if (isLiveGame.value) {
     if (source !== library) return;
-    submitLiveAction(destination === "graveyard"
+    const libraryCountBefore = library.value.length;
+    const succeeded = await submitLiveAction(destination === "graveyard"
       ? { type: "mill" }
       : { type: "draw", count: 1 });
+    if (succeeded && trackDraw && destination === "hand") {
+      cardsDrawnThisTurn.value += Math.max(0, libraryCountBefore - library.value.length);
+    }
     return;
   }
   const card = source.value.at(-1);
@@ -1673,6 +1734,9 @@ function drawCard(destination = "hand", source = library, highlight = true) {
     removeCardFromCollections(groupCard);
     moveLocalCardToZone(groupCard, destination, groupCard.zone || "library");
     cardsInZones.value.push(groupCard);
+  }
+  if (trackDraw && source === library && destination === "hand") {
+    cardsDrawnThisTurn.value += drawnCards.length;
   }
   if (highlight && (destination === "hand" || destination === "opponent-hand")) {
     newlyDrawnCardIds.value = new Set([
@@ -1713,7 +1777,7 @@ async function drawStartingHand() {
     openingHandDrawn.value = true;
   }
   for (let count = 0; count < drawCount && library.value.length; count += 1) {
-    drawCard("hand", library, false);
+    drawCard("hand", library, false, false);
   }
 }
 
@@ -2238,12 +2302,13 @@ function changeCounter(card, counter, amount) {
   }
 }
 
-function changeLife(amount) {
+async function changeLife(amount) {
   if (isLiveGame.value) {
-    submitLiveAction({ type: "life", amount });
+    await submitLiveAction({ type: "life", amount });
     return;
   }
   life.value += amount;
+  recordLifeChange(amount);
 }
 
 function changePoison(owner, amount) {
@@ -2283,6 +2348,7 @@ function endLocalTurn() {
     turnNumber: localFlow.value.turnNumber + 1,
     stepIndex: 0
   };
+  cardsDrawnThisTurn.value = 0;
   resetLocalCombatDamage();
 }
 
@@ -2834,7 +2900,9 @@ function changeFormat(nextFormat) {
           <span v-else class="live-deck-label">{{ localDeck?.name || "Your deck" }}</span>
           <div class="life-tracker" aria-label="Life total">
             <button type="button" aria-label="Lose one life" :disabled="!canUseLiveGameActions" @click="changeLife(-1)">−</button>
-            <div><strong>{{ life }}</strong><span>LIFE</span></div>
+            <button class="life-total-button" type="button" aria-label="Open life history" title="Open life history" @click="openLifeHistory">
+              <strong>{{ life }}</strong><span>LIFE</span>
+            </button>
             <button type="button" aria-label="Gain one life" :disabled="!canUseLiveGameActions" @click="changeLife(1)">+</button>
           </div>
           <div class="poison-tracker" aria-label="Your poison counters">
@@ -2866,6 +2934,7 @@ function changeFormat(nextFormat) {
                 Add token
               </button>
               <span>{{ zone.key === "library" ? library.length : zone.cards.length }}</span>
+              <span v-if="zone.key === 'library'">Draw: {{ cardsDrawnThisTurn }}</span>
             </div>
           </div>
 
@@ -3109,6 +3178,22 @@ function changeFormat(nextFormat) {
         <span>Combat</span>
       </div>
     </main>
+
+    <dialog ref="lifeHistoryDialog" class="online-room-dialog life-history-dialog" aria-labelledby="life-history-title">
+      <div class="online-room-dialog-content">
+        <p class="player-kicker">GAME LOG</p>
+        <h2 id="life-history-title">Life history</h2>
+        <ol v-if="lifeHistory.length" class="life-history-list">
+          <li v-for="entry in lifeHistory" :key="entry.id">
+            <time :datetime="new Date(entry.changedAt).toISOString()">{{ formatLifeHistoryTime(entry.changedAt) }}</time>
+            <strong>{{ entry.change > 0 ? `+${entry.change}` : entry.change }}</strong>
+          </li>
+        </ol>
+        <p v-else class="life-history-empty">No life changes recorded yet.</p>
+        <small class="life-history-note">Life changes are recorded after 5 seconds without another adjustment. Negative values are life lost; positive values are life gained.</small>
+        <button type="button" class="online-cancel-button" @click="lifeHistoryDialog?.close()">Close</button>
+      </div>
+    </dialog>
 
     <dialog
       ref="libraryActionDialog"
