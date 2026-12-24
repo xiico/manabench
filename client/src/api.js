@@ -104,6 +104,10 @@ export function saveDeck(deck) {
   });
 }
 
+export function deleteDeck(id) {
+  return request(`/api/decks/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export function searchDecks(query) {
   return request(`/api/decks/search?name=${encodeURIComponent(query)}`);
 }

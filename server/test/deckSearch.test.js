@@ -52,6 +52,36 @@ async function getCardPrints(t, scryfallId) {
   });
 }
 
+async function deleteDeckRequest(t, deckId) {
+  const app = express();
+  app.use("/api/decks", (req, _res, next) => {
+    req.userId = "owner-id";
+    next();
+  }, decksRouter);
+  const server = app.listen(0);
+  await new Promise((resolve, reject) => {
+    server.once("listening", resolve);
+    server.once("error", reject);
+  });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  return new Promise((resolve, reject) => {
+    const request = http.request({
+      hostname: "127.0.0.1",
+      port: server.address().port,
+      path: `/api/decks/${encodeURIComponent(deckId)}`,
+      method: "DELETE"
+    }, response => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", chunk => { body += chunk; });
+      response.on("end", () => resolve({ status: response.statusCode, body: JSON.parse(body) }));
+    });
+    request.on("error", reject);
+    request.end();
+  });
+}
+
 test("deck search returns commander images or the first available card image", async t => {
   const results = [
     {
@@ -87,6 +117,36 @@ test("deck search returns commander images or the first available card image", a
     { name: "Commander", imageUrl: "commander.jpg" },
     { name: "First image", imageUrl: "card.jpg" }
   ]);
+});
+
+test("deck deletion removes only a deck owned by the signed-in user", async t => {
+  const deckId = "aaaaaaaaaaaaaaaaaaaaaaaa";
+  t.mock.method(Deck, "findOneAndDelete", async filter => {
+    assert.deepEqual(filter, { _id: deckId, ownerId: "owner-id" });
+    return { _id: deckId };
+  });
+
+  const response = await deleteDeckRequest(t, deckId);
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, { deleted: true });
+});
+
+test("deck deletion returns not found for invalid or unowned decks", async t => {
+  let deleteCalled = false;
+  t.mock.method(Deck, "findOneAndDelete", async () => {
+    deleteCalled = true;
+    return null;
+  });
+
+  const invalidIdResponse = await deleteDeckRequest(t, "not-an-id");
+  const unownedDeckResponse = await deleteDeckRequest(t, "aaaaaaaaaaaaaaaaaaaaaaaa");
+
+  assert.equal(invalidIdResponse.status, 404);
+  assert.equal(unownedDeckResponse.status, 404);
+  assert.deepEqual(invalidIdResponse.body, { error: "Deck not found." });
+  assert.deepEqual(unownedDeckResponse.body, { error: "Deck not found." });
+  assert.equal(deleteCalled, true);
 });
 
 test("card print lookup requires ownership and returns normalized print details", async t => {

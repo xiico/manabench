@@ -538,6 +538,30 @@ function peekLibrary(room, userId, action, count) {
   return cards;
 }
 
+function searchLibrary(room, userId) {
+  if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
+  if (room.pendingUndo) throw new Error("A rewind request is pending.");
+  const player = assertGameActionControl(room, userId);
+  const cards = player.library.map((gameId) => {
+    const card = findCard(room.game, gameId);
+    if (!card) throw new Error("The library state is invalid.");
+    return {
+      gameId: card.gameId,
+      name: card.name,
+      imageUrl: card.imageUrl,
+      typeLine: card.typeLine,
+      oracleText: card.oracleText,
+      faces: card.faces,
+      faceIndex: card.faceIndex
+    };
+  });
+  if (refreshPriorityWindow(room, userId)) {
+    room.revision += 1;
+    room.lastActivity = Date.now();
+  }
+  return cards;
+}
+
 function groupMembers(game, card) {
   return card.groupId
     ? game.cards.filter((item) => item.groupId === card.groupId)
@@ -843,6 +867,49 @@ function applyAction(room, userId, action) {
       player.library.unshift(...cardsToBottom.reverse());
       break;
     }
+    case "library-search": {
+      if (!Array.isArray(action.cards) || !action.cards.length || action.cards.length > player.library.length) {
+        throw new Error("Choose at least one card from your library.");
+      }
+      const selectedCards = action.cards.map((selection) => {
+        const card = findCard(game, selection?.gameId);
+        const destination = selection?.zone;
+        const opponentBattlefield = destination === "opponent-battlefield";
+        if (!card || card.ownerId !== userId || card.zone !== "library" ||
+          !player.library.includes(card.gameId) ||
+          (!playableZones.has(destination) && !opponentBattlefield) || destination === "library") {
+          throw new Error("Select cards from your library and choose a valid destination.");
+        }
+        if ((destination === "battlefield" || destination === "combat" || opponentBattlefield) &&
+          isInstantOrSorcery(card)) {
+          throw new Error("Instants and sorceries cannot be moved to play areas.");
+        }
+        if (destination === "stack" && isLandCard(card)) {
+          throw new Error("Lands cannot be put on the stack.");
+        }
+        if (opponentBattlefield && !Object.keys(room.players).some((id) => id !== userId)) {
+          throw new Error("There is no opponent in this game.");
+        }
+        return { card, destination, opponentBattlefield };
+      });
+      if (new Set(selectedCards.map(({ card }) => card.gameId)).size !== selectedCards.length) {
+        throw new Error("Choose each library card only once.");
+      }
+      for (const { card, destination, opponentBattlefield } of selectedCards) {
+        const zone = opponentBattlefield ? "battlefield" : destination;
+        moveGameCardToZone(card, zone);
+        card.stackOrder = zone === "stack" ? ++game.nextStackOrder : null;
+        card.controllerId = ["battlefield", "combat"].includes(zone)
+          ? opponentBattlefield ? Object.keys(room.players).find((id) => id !== userId) : userId
+          : card.ownerId;
+        player.library = player.library.filter((gameId) => gameId !== card.gameId);
+      }
+      shuffle(player.library);
+      if (selectedCards.some(({ destination }) => destination === "stack")) {
+        beginStackPriority(game, userId);
+      }
+      break;
+    }
     case "life": {
       if (!Number.isInteger(action.amount) || Math.abs(action.amount) > 1000) throw new Error("Invalid life change.");
       player.life += action.amount;
@@ -963,6 +1030,12 @@ function applyAction(room, userId, action) {
           if (!owner.library.includes(member.gameId)) owner.library.push(member.gameId);
         } else {
           owner.library = owner.library.filter((id) => id !== member.gameId);
+        }
+      }
+      if (destination !== "battlefield") {
+        for (const member of movingMembers) {
+          member.groupId = null;
+          member.groupOrder = null;
         }
       }
       if (destination === "stack") {
@@ -1194,7 +1267,7 @@ function applyAction(room, userId, action) {
         second.controllerId !== userId;
       if (!first || !second || first.ownerId !== userId ||
         (second.ownerId !== userId && !crossOwnerAttachment) ||
-        first.zone === "library" || second.zone === "library" ||
+        first.zone !== "battlefield" || second.zone !== "battlefield" ||
         first.gameId === second.gameId) {
         throw new Error("These cards cannot be grouped.");
       }
@@ -1534,6 +1607,23 @@ function attachMultiplayer(io) {
       }
     });
 
+    socket.on("game:search", (payload = {}, ack) => {
+      const code = payload && typeof payload === "object" ? payload.code : "";
+      try {
+        const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
+        if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
+        const revision = room.revision;
+        const cards = searchLibrary(room, currentPlayer.userId);
+        if (room.revision !== revision) {
+          syncPriorityTimer(io, room);
+          broadcastRoom(io, room);
+        }
+        reply(ack, { ok: true, cards });
+      } catch (error) {
+        reply(ack, { ok: false, error: error.message || "Could not search your library." });
+      }
+    });
+
     socket.on("room:leave", (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const roomCode = typeof code === "string" ? code.trim().toUpperCase() : "";
@@ -1580,6 +1670,7 @@ module.exports = {
   getUndoPreview,
   peekLibrary,
   publicState,
+  searchLibrary,
   requestUndo,
   respondToUndo,
   startGame

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseImportText } from "../src/deckImport.js";
+import { matchImportedCard, parseImportText } from "../src/deckImport.js";
 
 test("parses quantity-first decklists", () => {
   assert.deepEqual(parseImportText("1 Lightning Bolt\n20 Mountain"), [
@@ -20,4 +20,29 @@ test("reports unsupported and mixed decklist formats", () => {
   for (const text of ["Lightning Bolt x4", "Mountain, 20\n1 Lightning Bolt"]) {
     assert.throws(parseImportText.bind(null, text), { message: /isn't compatible/ });
   }
+});
+
+test("matches imported double-faced cards by their exact face names", () => {
+  const grandEvolution = {
+    id: "grand-evolution",
+    name: "Vorinclex // The Grand Evolution",
+    faces: [{ name: "Vorinclex" }, { name: "The Grand Evolution" }]
+  };
+  const monstrousRaider = {
+    id: "monstrous-raider",
+    name: "Vorinclex, Monstrous Raider",
+    faces: []
+  };
+
+  assert.equal(matchImportedCard("Vorinclex", [monstrousRaider, grandEvolution]), grandEvolution);
+  assert.equal(matchImportedCard("Vorinclex, Monstrous Raider", [grandEvolution, monstrousRaider]), monstrousRaider);
+});
+
+test("does not guess when multiple imported cards share a face name", () => {
+  const cards = [
+    { id: "first", name: "Front // Back One", faces: [{ name: "Front" }] },
+    { id: "second", name: "Front // Back Two", faces: [{ name: "Front" }] }
+  ];
+
+  assert.equal(matchImportedCard("Front", cards), null);
 });

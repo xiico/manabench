@@ -8,6 +8,7 @@ const {
   publicState,
   requestUndo,
   respondToUndo,
+  searchLibrary,
   startGame
 } = require("../src/multiplayer");
 
@@ -487,6 +488,55 @@ test("scry and surveil inspect multiple top cards and resolve each choice", () =
   );
 });
 
+test("library search reveals only the player's cards and moves selected cards atomically", () => {
+  const room = createRoom();
+  room.players.alpha.deck.cards[0].quantity = 4;
+  startReadyGame(room);
+
+  const alpha = room.game.players.find((player) => player.userId === "alpha");
+  const bravo = room.game.players.find((player) => player.userId === "bravo");
+  const alphaCards = searchLibrary(room, "alpha");
+  const bravoCards = searchLibrary(room, "bravo");
+  assert.equal(alphaCards.length, alpha.library.length);
+  assert.equal(alphaCards.some((card) => bravoCards.some((other) => other.gameId === card.gameId)), false);
+
+  const [toHand, toGraveyard] = alphaCards;
+  assert.throws(() => applyAction(room, "alpha", {
+    type: "library-search",
+    cards: [
+      { gameId: toHand.gameId, zone: "hand" },
+      { gameId: "not-in-library", zone: "graveyard" }
+    ]
+  }), /valid destination/);
+  assert.throws(() => applyAction(room, "alpha", {
+    type: "library-search",
+    cards: [{ gameId: bravoCards[0].gameId, zone: "hand" }]
+  }), /valid destination/);
+  assert.equal(alpha.library.includes(toHand.gameId), true);
+
+  const remainingLibrary = alpha.library.filter((gameId) =>
+    gameId !== toHand.gameId && gameId !== toGraveyard.gameId
+  );
+  const originalRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    applyAction(room, "alpha", {
+      type: "library-search",
+      cards: [
+        { gameId: toHand.gameId, zone: "hand" },
+        { gameId: toGraveyard.gameId, zone: "graveyard" }
+      ]
+    });
+  } finally {
+    Math.random = originalRandom;
+  }
+  assert.equal(room.game.cards.find((card) => card.gameId === toHand.gameId).zone, "hand");
+  assert.equal(room.game.cards.find((card) => card.gameId === toGraveyard.gameId).zone, "graveyard");
+  assert.equal(alpha.library.includes(toHand.gameId), false);
+  assert.equal(alpha.library.includes(toGraveyard.gameId), false);
+  assert.deepEqual([...alpha.library].sort(), [...remainingLibrary].sort());
+});
+
 test("a player can control their own card on the opponent battlefield and attach it to an opponent permanent", () => {
   const room = createRoom();
   startReadyGame(room);
@@ -535,6 +585,29 @@ test("a player cannot attach a card to an opponent card outside the battlefield"
 
   assert.throws(
     () => applyAction(room, "alpha", { type: "group", firstId: alphaCard.gameId, secondId: bravoCard.gameId }),
+    /cannot be grouped/
+  );
+});
+
+test("cards can only be grouped on the battlefield and split when moved elsewhere", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  const [first, second] = room.game.cards.filter((card) => card.ownerId === "alpha");
+  first.zone = "battlefield";
+  second.zone = "battlefield";
+
+  applyAction(room, "alpha", { type: "group", firstId: first.gameId, secondId: second.gameId });
+  assert.ok(first.groupId);
+  assert.equal(first.groupId, second.groupId);
+
+  applyAction(room, "alpha", { type: "move", gameId: second.gameId, zone: "combat" });
+  assert.equal(first.zone, "combat");
+  assert.equal(second.zone, "combat");
+  assert.equal(first.groupId, null);
+  assert.equal(second.groupId, null);
+
+  assert.throws(
+    () => applyAction(room, "alpha", { type: "group", firstId: first.gameId, secondId: second.gameId }),
     /cannot be grouped/
   );
 });

@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import {
   clearSessionToken,
   copyDeck,
+  deleteDeck,
   getCurrentUser,
   getDeck,
   getDeckCardPrints,
@@ -19,7 +20,7 @@ import {
 import PlaytestBoard from "./PlaytestBoard.vue";
 import SharedDeckPage from "./SharedDeckPage.vue";
 import { copyText } from "./clipboard";
-import { parseImportText } from "./deckImport";
+import { matchImportedCard, parseImportText } from "./deckImport";
 import {
   isLegendaryCreature,
   normalizeCommanderSelection,
@@ -38,6 +39,7 @@ const user = ref(null);
 const activeDeckId = ref("");
 const loadingDeckId = ref("");
 const isLoadingSavedDeck = ref(false);
+const isDeletingDeck = ref(false);
 const isSearching = ref(false);
 const isSaving = ref(false);
 const isAuthenticating = ref(false);
@@ -345,18 +347,21 @@ async function importDeck() {
   notice.value = "";
   try {
     const response = await importCards(entries.map(entry => entry.name));
-    const cardsByName = new Map(response.data.map(card => [card.name.toLocaleLowerCase(), card]));
-    const importedCards = entries
-      .filter(entry => cardsByName.has(entry.name.toLocaleLowerCase()))
-      .map(entry => createDeckCard(cardsByName.get(entry.name.toLocaleLowerCase()), entry.quantity));
+    const matches = entries.map(entry => ({
+      entry,
+      card: matchImportedCard(entry.name, response.data)
+    }));
+    const importedCards = matches
+      .filter(match => match.card)
+      .map(({ entry, card }) => createDeckCard(card, entry.quantity));
     if (!importedCards.length) {
       importError.value = "Scryfall could not find any of these card names. Check the names and try again.";
       return;
     }
 
-    const missingNames = entries
-      .filter(entry => !cardsByName.has(entry.name.toLocaleLowerCase()))
-      .map(entry => entry.name);
+    const missingNames = matches
+      .filter(match => !match.card)
+      .map(({ entry }) => entry.name);
     activeDeckId.value = "";
     deckName.value = "Imported deck";
     deckStatus.value = "draft";
@@ -429,6 +434,31 @@ async function saveCurrentDeck() {
     error.value = `Couldn't save your deck: ${caught.message}`;
   } finally {
     isSaving.value = false;
+  }
+}
+
+async function deleteCurrentDeck() {
+  if (!user.value || !activeDeckId.value || isDeletingDeck.value) return;
+  const deckId = activeDeckId.value;
+  const selectedDeck = decks.value.find(deck => deck._id === deckId);
+  const name = selectedDeck?.name || deckName.value;
+  if (!window.confirm(`Delete "${name}"? This cannot be undone.`)) return;
+
+  isDeletingDeck.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    await deleteDeck(deckId);
+    decks.value = decks.value.filter(deck => deck._id !== deckId);
+    activeDeckId.value = "";
+    deckName.value = "Untitled deck";
+    deckStatus.value = "draft";
+    cards.value = [];
+    notice.value = `Deleted "${name}".`;
+  } catch (caught) {
+    error.value = `Couldn't delete your deck: ${caught.message}`;
+  } finally {
+    isDeletingDeck.value = false;
   }
 }
 
@@ -588,31 +618,40 @@ async function copyDeckToCollection(deckId) {
           </ul>
         </section>
 
-        <section class="panel deck-panel" aria-labelledby="deck-title" :aria-busy="isLoadingSavedDeck">
+        <section class="panel deck-panel" aria-labelledby="deck-title" :aria-busy="isLoadingSavedDeck || isDeletingDeck">
           <div class="panel-heading">
             <div class="section-number">02</div>
             <div>
               <h2 id="deck-title">Your deck</h2>
               <p>Make a list and save your build</p>
             </div>
-            <button class="text-button import-trigger" type="button" :disabled="isLoadingSavedDeck" @click="openImport">Import</button>
-            <button class="text-button new-deck-button" type="button" :disabled="isLoadingSavedDeck" @click="newDeck">+ New deck</button>
+            <button class="text-button import-trigger" type="button" :disabled="isLoadingSavedDeck || isDeletingDeck" @click="openImport">Import</button>
+            <button class="text-button new-deck-button" type="button" :disabled="isLoadingSavedDeck || isDeletingDeck" @click="newDeck">+ New deck</button>
           </div>
 
           <div class="saved-decks">
             <label for="saved-deck">SAVED DECKS</label>
-            <select id="saved-deck" :value="isLoadingSavedDeck ? loadingDeckId : activeDeckId" :disabled="!user || isLoadingSavedDeck" @change="selectDeck">
+            <select id="saved-deck" :value="isLoadingSavedDeck ? loadingDeckId : activeDeckId" :disabled="!user || isLoadingSavedDeck || isDeletingDeck" @change="selectDeck">
               <option value="">{{ user ? "Choose a deck to load…" : "Sign in to load saved decks…" }}</option>
               <option v-for="deck in decks" :key="deck._id" :value="deck._id">{{ deck.name }} ({{ deck.status || "draft" }})</option>
             </select>
+            <button
+              v-if="activeDeckId"
+              class="delete-deck-button"
+              type="button"
+              :disabled="isDeletingDeck || isSaving || isLoadingSavedDeck"
+              @click="deleteCurrentDeck"
+            >
+              {{ isDeletingDeck ? "Deleting…" : "Delete deck" }}
+            </button>
           </div>
 
           <label class="sr-only" for="deck-name">Deck name</label>
-          <input id="deck-name" v-model="deckName" class="deck-name-input" :disabled="isLoadingSavedDeck" maxlength="80" placeholder="Name your deck" />
+          <input id="deck-name" v-model="deckName" class="deck-name-input" :disabled="isLoadingSavedDeck || isDeletingDeck" maxlength="80" placeholder="Name your deck" />
 
           <div class="deck-visibility">
             <label for="deck-status">VISIBILITY</label>
-            <select id="deck-status" v-model="deckStatus" :disabled="isLoadingSavedDeck">
+            <select id="deck-status" v-model="deckStatus" :disabled="isLoadingSavedDeck || isDeletingDeck">
               <option value="draft">Draft · only by link</option>
               <option value="private">Private · only by link</option>
               <option value="public">Public · searchable</option>
@@ -658,7 +697,7 @@ async function copyDeckToCollection(deckId) {
                   :class="{ 'is-commander': card.isCommander }"
                   type="button"
                   :aria-pressed="Boolean(card.isCommander)"
-                  :disabled="!card.isCommander && commanderCount >= 2"
+                  :disabled="isDeletingDeck || (!card.isCommander && commanderCount >= 2)"
                   :title="!card.isCommander && commanderCount >= 2 ? 'You can select up to two commanders.' : undefined"
                   @click="toggleCommander(card)"
                 >
@@ -670,18 +709,18 @@ async function copyDeckToCollection(deckId) {
                 </details>
               </div>
               <div class="quantity-control" :aria-label="`${card.quantity} copies of ${card.name}`">
-                <button type="button" :aria-label="`Remove one ${card.name}`" @click="changeQuantity(card, -1)">−</button>
+                <button type="button" :aria-label="`Remove one ${card.name}`" :disabled="isDeletingDeck" @click="changeQuantity(card, -1)">−</button>
                 <span>{{ card.quantity }}</span>
-                <button type="button" :aria-label="`Add one ${card.name}`" @click="changeQuantity(card, 1)">+</button>
+                <button type="button" :aria-label="`Add one ${card.name}`" :disabled="isDeletingDeck" @click="changeQuantity(card, 1)">+</button>
               </div>
             </li>
           </ul>
 
           <div class="deck-footer">
-            <button class="playtest-button" type="button" :disabled="isLoadingSavedDeck" @click="startPlaytest">
+            <button class="playtest-button" type="button" :disabled="isLoadingSavedDeck || isDeletingDeck" @click="startPlaytest">
               {{ cards.length ? "Playtest deck" : "Open playtest" }}
             </button>
-            <button class="save-button" type="button" :disabled="isSaving || isLoadingSavedDeck" @click="saveCurrentDeck">
+            <button class="save-button" type="button" :disabled="isSaving || isLoadingSavedDeck || isDeletingDeck" @click="saveCurrentDeck">
               <span aria-hidden="true">↥</span> {{ isSaving ? "Saving…" : "Save deck" }}
             </button>
             <button v-if="activeDeckId" class="playtest-button share-deck-button" type="button" @click="copyShareLink">

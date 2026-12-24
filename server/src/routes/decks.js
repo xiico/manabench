@@ -232,4 +232,18 @@ router.put("/:id", async (req, res, next) => {
   }
 });
 
+router.delete("/:id", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ error: "Deck not found." });
+    }
+
+    const deck = await Deck.findOneAndDelete({ _id: req.params.id, ownerId: req.userId });
+    if (!deck) return res.status(404).json({ error: "Deck not found." });
+    return res.json({ deleted: true });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 module.exports = router;

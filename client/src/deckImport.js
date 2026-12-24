@@ -39,3 +39,15 @@ export function parseImportText(text) {
   }
   return [...entries.values()];
 }
+
+export function matchImportedCard(name, cards) {
+  const normalizedName = name.toLocaleLowerCase();
+  const exactMatch = cards.find(card => card.name.toLocaleLowerCase() === normalizedName);
+  if (exactMatch) return exactMatch;
+
+  const faceMatches = cards.filter(card =>
+    card.faces?.some(face => face.name.toLocaleLowerCase() === normalizedName)
+  );
+  const uniqueMatches = [...new Map(faceMatches.map(card => [card.id, card])).values()];
+  return uniqueMatches.length === 1 ? uniqueMatches[0] : null;
+}

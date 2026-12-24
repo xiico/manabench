@@ -18,8 +18,12 @@ const liveDialog = ref(null);
 const lifeHistoryDialog = ref(null);
 const lifeHistory = ref([]);
 const libraryActionDialog = ref(null);
+const librarySearchDialog = ref(null);
 const tokenDialog = ref(null);
 const pendingLibraryAction = ref(null);
+const librarySearchResults = ref([]);
+const librarySearchQuery = ref("");
+const librarySearchError = ref("");
 const libraryLookCount = ref(1);
 const tokenSearchQuery = ref("");
 const tokenSearchResults = ref([]);
@@ -28,6 +32,7 @@ const tokenQuantity = ref(1);
 const isSearchingTokens = ref(false);
 const isCreatingToken = ref(false);
 const isLibraryActionBusy = ref(false);
+const isLibrarySearchBusy = ref(false);
 const canBeginLibraryAction = computed(() => Number.isInteger(libraryLookCount.value) &&
   libraryLookCount.value >= 1 && libraryLookCount.value <= library.value.length);
 const liveInviteCode = ref("");
@@ -53,9 +58,8 @@ let pendingLifeHistory = null;
 let nextLifeHistoryId = 0;
 let lastConfirmedLiveLife = null;
 let lastConfirmedLiveRoomCode = "";
-let liveHandRoomCode = "";
-let liveHandCardIds = null;
-let suppressNextLiveHandHighlight = false;
+let trackedCardZones = null;
+let liveZoneRoomCode = "";
 
 const zoneDefinitions = [
   { key: "library", label: "Library" },
@@ -274,7 +278,7 @@ const draggedCardElement = ref(null);
 const draggedCardOffset = ref(null);
 const battlefieldPointerDrag = ref(null);
 const suppressedCardClick = ref(null);
-const newlyDrawnCardIds = ref(new Set());
+const newlyPlacedCardIds = ref(new Set());
 const groupSelection = ref(null);
 const focusedCard = ref(null);
 const pinnedCardId = ref(null);
@@ -397,6 +401,19 @@ function restoreLocalGameState(state) {
 }
 
 resetLocalHistory();
+watch(() => cardsInZones.value.map((card) => [card.gameId, card.zone]), (zones) => {
+  const currentZones = new Map(zones);
+  if (trackedCardZones) {
+    const newlyPlaced = [...currentZones].filter(([gameId, zone]) => trackedCardZones.get(gameId) !== zone)
+      .map(([gameId]) => gameId);
+    const activeCardIds = new Set(currentZones.keys());
+    newlyPlacedCardIds.value = new Set([
+      ...[...newlyPlacedCardIds.value].filter((gameId) => activeCardIds.has(gameId)),
+      ...newlyPlaced
+    ]);
+  }
+  trackedCardZones = currentZones;
+}, { immediate: true, flush: "post" });
 watch(localGameSnapshot, (snapshot) => {
   if (isLiveGame.value || snapshot === lastLocalHistorySnapshot) return;
   const entries = localHistory.value.entries.slice(0, localHistory.value.index + 1);
@@ -482,6 +499,16 @@ const filteredPlaytestDecks = computed(() => {
     `${deckOption.name} ${deckOption.ownerUsername || ""}`.toLowerCase().includes(query)
   );
 });
+const filteredLibrarySearchResults = computed(() => {
+  const query = librarySearchQuery.value.trim().toLowerCase();
+  if (!query) return librarySearchResults.value;
+  return librarySearchResults.value.filter((card) =>
+    `${card.name} ${card.typeLine || ""} ${card.oracleText || ""}`.toLowerCase().includes(query)
+  );
+});
+const selectedLibrarySearchCount = computed(() =>
+  librarySearchResults.value.filter((card) => card.selected).length
+);
 const selectedGroupCard = computed(() => cardsInZones.value.find((card) => card.gameId === groupSelection.value));
 const liveOwnPlayer = computed(() => multiplayerRoom.value?.players.find((player) => player.isSelf));
 const liveOpponent = computed(() => multiplayerRoom.value?.players.find((player) => !player.isSelf));
@@ -709,6 +736,8 @@ function backupSoloGame() {
 
 function restoreSoloGame() {
   if (!soloGameBackup) return;
+  trackedCardZones = null;
+  newlyPlacedCardIds.value = new Set();
   library.value = soloGameBackup.library;
   opponentLibrary.value = soloGameBackup.opponentLibrary;
   cardsInZones.value = soloGameBackup.cardsInZones;
@@ -768,27 +797,10 @@ function applyLiveRoomState(room) {
   liveRoomCode.value = room.code;
 
   const pendingPreview = room.game?.undo?.pending?.preview;
-  if (room.code !== liveHandRoomCode) {
-    liveHandRoomCode = room.code;
-    liveHandCardIds = null;
-  }
-  if (room.game && !pendingPreview) {
-    const currentHandCards = room.game.cards.filter((card) => card.isMine && card.zone === "hand");
-    const currentHandCardIds = new Set(currentHandCards.map((card) => card.gameId));
-    if (liveHandCardIds) {
-      const newlyAddedHandCardIds = [...currentHandCardIds].filter((gameId) => !liveHandCardIds.has(gameId));
-      const handChanged = newlyAddedHandCardIds.length > 0 || [...liveHandCardIds].some((gameId) => !currentHandCardIds.has(gameId));
-      if (handChanged && suppressNextLiveHandHighlight) {
-        suppressNextLiveHandHighlight = false;
-      } else {
-        newlyDrawnCardIds.value = new Set([...newlyDrawnCardIds.value, ...newlyAddedHandCardIds]);
-      }
-      const liveCardZones = new Map(room.game.cards.map((card) => [card.gameId, card.zone]));
-      newlyDrawnCardIds.value = new Set(
-        [...newlyDrawnCardIds.value].filter((gameId) => !liveCardZones.has(gameId) || liveCardZones.get(gameId) === "hand")
-      );
-    }
-    liveHandCardIds = currentHandCardIds;
+  if (room.code !== liveZoneRoomCode) {
+    liveZoneRoomCode = room.code;
+    trackedCardZones = null;
+    newlyPlacedCardIds.value = new Set();
   }
   if (pendingPreview) {
     liveUndoPreview.value = pendingPreview;
@@ -1183,17 +1195,90 @@ async function createToken(card) {
       if (!succeeded) return;
     } else {
       for (let index = 0; index < count; index += 1) {
-        cardsInZones.value.push({
+        const tokenCard = {
           ...createGameCard(token, "local"),
           zone: "battlefield",
           isToken: true
-        });
+        };
+        cardsInZones.value.push(tokenCard);
       }
     }
     tokenDialog.value?.close();
   } finally {
     isCreatingToken.value = false;
   }
+}
+
+async function openLibrarySearch() {
+  if (isLibrarySearchBusy.value || isUndoPending.value || !canUseLiveGameActions.value) return;
+  librarySearchQuery.value = "";
+  librarySearchError.value = "";
+  isLibrarySearchBusy.value = true;
+  try {
+    const cards = isLiveGame.value
+      ? (await emitLive("game:search", { code: liveRoomCode.value })).cards
+      : library.value;
+    librarySearchResults.value = cards.map((card) => ({
+      ...card,
+      zone: "library",
+      owner: "local",
+      selected: false,
+      destination: "hand"
+    }));
+    await nextTick();
+    librarySearchDialog.value?.showModal();
+  } catch (caught) {
+    librarySearchError.value = caught.message;
+    await nextTick();
+    librarySearchDialog.value?.showModal();
+  } finally {
+    isLibrarySearchBusy.value = false;
+  }
+}
+
+async function resolveLibrarySearch() {
+  const selectedCards = librarySearchResults.value.filter((card) => card.selected);
+  if (!selectedCards.length || isLibrarySearchBusy.value || isUndoPending.value) return;
+  isLibrarySearchBusy.value = true;
+  librarySearchError.value = "";
+  try {
+    if (isLiveGame.value) {
+      const succeeded = await submitLiveAction({
+        type: "library-search",
+        cards: selectedCards.map(({ gameId, destination }) => ({ gameId, zone: destination }))
+      });
+      if (!succeeded) {
+        librarySearchError.value = opponentError.value || "Could not move the selected cards.";
+        return;
+      }
+    } else {
+      for (const selected of selectedCards) {
+        const card = library.value.find((item) => item.gameId === selected.gameId);
+        if (!card || !canMoveCardToZone(card, selected.destination)) {
+          librarySearchError.value = "The library changed or a selected destination is no longer valid.";
+          return;
+        }
+      }
+      for (const selected of selectedCards) {
+        const cardIndex = library.value.findIndex((card) => card.gameId === selected.gameId);
+        const [card] = library.value.splice(cardIndex, 1);
+        moveLocalCardToZone(card, selected.destination, "library");
+        card.stackOrder = selected.destination === "stack" ? ++nextStackOrder : null;
+        cardsInZones.value.push(card);
+      }
+      shuffleCards(library.value);
+    }
+    librarySearchResults.value = [];
+    librarySearchDialog.value?.close();
+  } finally {
+    isLibrarySearchBusy.value = false;
+  }
+}
+
+function cancelLibrarySearch() {
+  if (isLibrarySearchBusy.value) return;
+  librarySearchResults.value = [];
+  librarySearchDialog.value?.close();
 }
 
 async function submitLiveFlowAction(type) {
@@ -1715,7 +1800,7 @@ async function applyCombatDamage(attacker) {
   combatError.value = "";
 }
 
-async function drawCard(destination = "hand", source = library, highlight = true, trackDraw = true) {
+async function drawCard(destination = "hand", source = library, trackDraw = true) {
   if (isLiveGame.value) {
     if (source !== library) return;
     const libraryCountBefore = library.value.length;
@@ -1738,22 +1823,14 @@ async function drawCard(destination = "hand", source = library, highlight = true
   if (trackDraw && source === library && destination === "hand") {
     cardsDrawnThisTurn.value += drawnCards.length;
   }
-  if (highlight && (destination === "hand" || destination === "opponent-hand")) {
-    newlyDrawnCardIds.value = new Set([
-      ...newlyDrawnCardIds.value,
-      ...drawnCards.map((groupCard) => groupCard.gameId)
-    ]);
-  }
 }
 
 async function drawStartingHand() {
   if (openingHandButtonDisabled.value || openingHandActionBusy.value || isUndoPending.value) return;
   if (isLiveGame.value) {
     openingHandActionBusy.value = true;
-    suppressNextLiveHandHighlight = true;
     try {
-      const submitted = await submitLiveAction({ type: "opening-hand" });
-      if (!submitted) suppressNextLiveHandHighlight = false;
+      await submitLiveAction({ type: "opening-hand" });
     } finally {
       openingHandActionBusy.value = false;
     }
@@ -1763,9 +1840,6 @@ async function drawStartingHand() {
   if (openingHandDrawn.value) {
     if (mulliganCount.value >= 6) return;
     const hand = cardsInZones.value.filter((card) => card.owner === "local" && card.zone === "hand");
-    newlyDrawnCardIds.value = new Set(
-      [...newlyDrawnCardIds.value].filter((gameId) => !hand.some((card) => card.gameId === gameId))
-    );
     for (const card of hand) {
       moveLocalCardToZone(card, "library", card.zone);
       library.value.push(card);
@@ -1777,7 +1851,7 @@ async function drawStartingHand() {
     openingHandDrawn.value = true;
   }
   for (let count = 0; count < drawCount && library.value.length; count += 1) {
-    drawCard("hand", library, false, false);
+    drawCard("hand", library, false);
   }
 }
 
@@ -1857,31 +1931,27 @@ function moveCard(card, zone, position = null) {
         : "Cast this card to the stack before moving it to the battlefield.";
     return;
   }
+  const groupCards = getGroupMembers(card);
+  if (groupCards.some((member) => member.gameId === groupSelection.value)) groupSelection.value = null;
   if (isLiveGame.value) {
     const canMoveToGraveyard = zone === "graveyard" && card.zone !== "stack" && card.owner === "local" &&
       canMoveLiveCardsToGraveyard.value;
     if ((!canUseLiveGameActions.value && !canMoveToGraveyard) ||
       (card.owner !== "local" && card.zone !== "stack")) return;
     if (card.zone !== zone) {
-      for (const member of getGroupMembers(card)) clearCombatDraftsForCard(member);
+      for (const member of groupCards) clearCombatDraftsForCard(member);
     }
     submitLiveAction({ type: "move", gameId: card.gameId, zone, ...(position ? { position } : {}) });
     return;
   }
   if (!cardsInZones.value.includes(card)) return;
-  const groupCards = getGroupMembers(card);
   const invalidGroupMember = groupCards.find((member) => !canMoveCardToZone(member, zone));
   if (invalidGroupMember) {
     moveCard(invalidGroupMember, zone, position);
     return;
   }
-  if (groupCards.includes(groupSelection.value)) groupSelection.value = null;
-
   for (const movedCard of groupCards) {
     removeCardFromCollections(movedCard);
-    if (movedCard.zone !== zone && (movedCard.zone === "hand" || movedCard.zone === "opponent-hand")) {
-      newlyDrawnCardIds.value.delete(movedCard.gameId);
-    }
     if (movedCard.zone !== zone) clearLocalCombatLinks(movedCard);
     if (movedCard.isToken && !["battlefield", "combat", "opponent-battlefield", "opponent-combat"].includes(zone)) {
       removeCardFromGroup(movedCard);
@@ -1897,6 +1967,12 @@ function moveCard(card, zone, position = null) {
         movedCard.position = position;
       }
       cardsInZones.value.push(movedCard);
+    }
+  }
+  if (!isBattlefieldZone(zone)) {
+    for (const movedCard of groupCards) {
+      movedCard.groupId = null;
+      movedCard.groupOrder = null;
     }
   }
 }
@@ -2104,17 +2180,15 @@ function removeCardFromGroup(card) {
 
 function groupCards(firstId, secondId) {
   if (!firstId || firstId === secondId) return;
-  if (isLiveGame.value) {
-    const firstCard = cardsInZones.value.find((card) => card.gameId === firstId);
-    const secondCard = cardsInZones.value.find((card) => card.gameId === secondId);
-    if (firstCard && secondCard && firstCard.zone !== secondCard.zone) clearCombatDraftsForCard(firstCard);
-    submitLiveAction({ type: "group", firstId, secondId });
+  const firstCard = cardsInZones.value.find((card) => card.gameId === firstId);
+  const secondCard = cardsInZones.value.find((card) => card.gameId === secondId);
+  if (!firstCard || !secondCard || !isBattlefieldZone(firstCard.zone) || !isBattlefieldZone(secondCard.zone)) {
     groupSelection.value = null;
     return;
   }
-  const firstCard = cardsInZones.value.find((card) => card.gameId === firstId);
-  const secondCard = cardsInZones.value.find((card) => card.gameId === secondId);
-  if (!firstCard || !secondCard) {
+  if (isLiveGame.value) {
+    if (firstCard.zone !== secondCard.zone) clearCombatDraftsForCard(firstCard);
+    submitLiveAction({ type: "group", firstId, secondId });
     groupSelection.value = null;
     return;
   }
@@ -2173,8 +2247,11 @@ function dropOnCard(card, event) {
     return;
   }
   const draggedCard = cardsInZones.value.find((item) => item.gameId === draggedCardId.value);
-  if (isPlayArea(card.zone) && draggedCard &&
-    (isHandZone(draggedCard.zone) || draggedCard.zone === "stack")) {
+  if (!draggedCard) {
+    clearDraggedCard();
+    return;
+  }
+  if (!isBattlefieldZone(card.zone) || !isBattlefieldZone(draggedCard.zone)) {
     dropOnZone(card.zone, event);
     return;
   }
@@ -2225,10 +2302,10 @@ function handleCardClick(card) {
     return;
   }
   suppressedCardClick.value = null;
-  if (newlyDrawnCardIds.value.has(card.gameId)) {
-    const remainingCardIds = new Set(newlyDrawnCardIds.value);
+  if (newlyPlacedCardIds.value.has(card.gameId)) {
+    const remainingCardIds = new Set(newlyPlacedCardIds.value);
     remainingCardIds.delete(card.gameId);
-    newlyDrawnCardIds.value = remainingCardIds;
+    newlyPlacedCardIds.value = remainingCardIds;
   }
   if (!canTapCard(card)) {
     inspectCard(card);
@@ -2642,7 +2719,7 @@ function changeFormat(nextFormat) {
                   :class="{
                     'game-card-tapped': card.tapped,
                     'is-touch-draggable': canPointerDragBattlefieldCard(card),
-                    'is-newly-drawn': newlyDrawnCardIds.has(card.gameId),
+                    'is-newly-placed': newlyPlacedCardIds.has(card.gameId),
                     'is-group-selected': groupSelection === card.gameId,
                     'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
                     'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId,
@@ -2752,7 +2829,7 @@ function changeFormat(nextFormat) {
                     >
                       {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                     </button>
-                    <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
+                    <button v-if="isBattlefieldZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
                       {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                     </button>
                     <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
@@ -2952,6 +3029,7 @@ function changeFormat(nextFormat) {
                 {{ hasKeptOpeningHand ? "Hand kept" : "Keep hand" }}
               </button>
               <button type="button" :disabled="!canUseLiveGameActions || !library.length" @click="millCard()">Mill</button>
+              <button type="button" :disabled="!canUseLiveGameActions || !library.length || isLibrarySearchBusy || isUndoPending" @click="openLibrarySearch">Search</button>
               <label class="library-look-count">
                 Cards
                 <input v-model.number="libraryLookCount" type="number" min="1" :max="library.length" step="1" aria-label="Number of cards to look at" :disabled="isLibraryActionBusy" />
@@ -2982,7 +3060,7 @@ function changeFormat(nextFormat) {
                 :class="{
                   'game-card-tapped': card.tapped,
                   'is-touch-draggable': canPointerDragBattlefieldCard(card),
-                  'is-newly-drawn': newlyDrawnCardIds.has(card.gameId),
+                  'is-newly-placed': newlyPlacedCardIds.has(card.gameId),
                   'is-group-selected': groupSelection === card.gameId,
                   'is-grouped-card': entry.groupId && card.gameId !== entry.mainCard.gameId,
                   'is-group-main-card': entry.groupId && card.gameId === entry.mainCard.gameId,
@@ -3092,7 +3170,7 @@ function changeFormat(nextFormat) {
                   >
                     {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                   </button>
-                  <button class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
+                  <button v-if="isBattlefieldZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
                     {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                   </button>
                   <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
@@ -3192,6 +3270,65 @@ function changeFormat(nextFormat) {
         <p v-else class="life-history-empty">No life changes recorded yet.</p>
         <small class="life-history-note">Life changes are recorded after 5 seconds without another adjustment. Negative values are life lost; positive values are life gained.</small>
         <button type="button" class="online-cancel-button" @click="lifeHistoryDialog?.close()">Close</button>
+      </div>
+    </dialog>
+
+    <dialog
+      ref="librarySearchDialog"
+      class="online-room-dialog library-search-dialog"
+      aria-labelledby="library-search-title"
+      @cancel.prevent="cancelLibrarySearch"
+    >
+      <div class="online-room-dialog-content library-search-content">
+        <p class="player-kicker">LIBRARY SEARCH · {{ librarySearchResults.length }} CARDS</p>
+        <div class="library-search-heading">
+          <h2 id="library-search-title">Choose cards to move</h2>
+          <button type="button" class="library-search-close" aria-label="Close library search" :disabled="isLibrarySearchBusy" @click="cancelLibrarySearch">×</button>
+        </div>
+        <div class="library-search-toolbar">
+          <label class="sr-only" for="library-search-query">Filter library cards</label>
+          <input id="library-search-query" v-model="librarySearchQuery" type="search" placeholder="Filter by name, type, or rules text" />
+          <span>{{ selectedLibrarySearchCount }} selected</span>
+        </div>
+        <p v-if="librarySearchError" class="token-search-error" role="alert">{{ librarySearchError }}</p>
+        <p v-else-if="!filteredLibrarySearchResults.length" class="library-search-empty">No cards match this filter.</p>
+        <div v-else class="library-search-grid">
+          <article
+            v-for="card in filteredLibrarySearchResults"
+            :key="card.gameId"
+            class="library-search-card"
+            :class="{ 'is-selected': card.selected }"
+          >
+            <button
+              type="button"
+              class="library-search-card-select"
+              :aria-pressed="card.selected"
+              @click="card.selected = !card.selected"
+            >
+              <img v-if="card.imageUrl" :src="card.imageUrl" :alt="card.name" loading="lazy" />
+              <span v-else class="library-search-card-placeholder" aria-hidden="true">No image</span>
+              <strong>{{ card.name }}</strong>
+              <small>{{ card.typeLine }}</small>
+            </button>
+            <label v-if="card.selected" class="library-search-destination">
+              Move to
+              <select v-model="card.destination" :disabled="isLibrarySearchBusy || isUndoPending">
+                <option
+                  v-for="destination in availableZoneDefinitions.filter(({ key }) => key !== 'library')"
+                  :key="destination.key"
+                  :value="destination.key"
+                  :disabled="!canMoveCardToZone(card, destination.key)"
+                >{{ destination.label }}</option>
+              </select>
+            </label>
+          </article>
+        </div>
+        <div class="library-search-actions">
+          <button type="button" :disabled="!selectedLibrarySearchCount || isLibrarySearchBusy || isUndoPending" @click="resolveLibrarySearch">
+            {{ isLibrarySearchBusy ? "Moving cards…" : `Move ${selectedLibrarySearchCount} selected` }}
+          </button>
+          <button type="button" class="online-cancel-button" :disabled="isLibrarySearchBusy" @click="cancelLibrarySearch">Cancel</button>
+        </div>
       </div>
     </dialog>
 
