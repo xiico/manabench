@@ -31,6 +31,8 @@ const librarySearchDialog = ref(null);
 const tokenDialog = ref(null);
 const pendingLibraryAction = ref(null);
 const librarySearchResults = ref([]);
+const librarySearchHoverCard = ref(null);
+const librarySearchPreviewPosition = ref({ x: 0, y: 0, left: false, above: false });
 const librarySearchQuery = ref("");
 const librarySearchError = ref("");
 const libraryLookCount = ref(1);
@@ -1268,6 +1270,7 @@ async function openLibrarySearch() {
   if (isLibrarySearchBusy.value || isUndoPending.value || !canUseLiveGameActions.value) return;
   librarySearchQuery.value = "";
   librarySearchError.value = "";
+  librarySearchHoverCard.value = null;
   isLibrarySearchBusy.value = true;
   try {
     const cards = isLiveGame.value
@@ -1324,6 +1327,7 @@ async function resolveLibrarySearch() {
       shuffleCards(library.value);
     }
     librarySearchResults.value = [];
+    librarySearchHoverCard.value = null;
     librarySearchDialog.value?.close();
   } finally {
     isLibrarySearchBusy.value = false;
@@ -1333,7 +1337,36 @@ async function resolveLibrarySearch() {
 function cancelLibrarySearch() {
   if (isLibrarySearchBusy.value) return;
   librarySearchResults.value = [];
+  librarySearchHoverCard.value = null;
   librarySearchDialog.value?.close();
+}
+
+function clearLibrarySearchHoverCard(card, event) {
+  if (event.type === "mouseleave" && event.currentTarget.contains(document.activeElement)) return;
+  if (event.type === "focusout" && event.currentTarget.contains(event.relatedTarget)) return;
+  if (librarySearchHoverCard.value === card) librarySearchHoverCard.value = null;
+}
+
+function showLibrarySearchHoverCard(card, event) {
+  librarySearchHoverCard.value = card;
+  if (event.type === "focusin") {
+    setLibrarySearchPreviewPosition(window.innerWidth / 2, window.innerHeight / 2);
+  } else {
+    setLibrarySearchPreviewPosition(event.clientX, event.clientY);
+  }
+}
+
+function moveLibrarySearchPreview(event) {
+  setLibrarySearchPreviewPosition(event.clientX, event.clientY);
+}
+
+function setLibrarySearchPreviewPosition(x, y) {
+  librarySearchPreviewPosition.value = {
+    x,
+    y,
+    left: x > window.innerWidth / 2,
+    above: y > window.innerHeight / 2
+  };
 }
 
 async function submitLiveFlowAction(type) {
@@ -3374,6 +3407,11 @@ function changeFormat(nextFormat) {
             :key="card.gameId"
             class="library-search-card"
             :class="{ 'is-selected': card.selected }"
+            @mouseenter="showLibrarySearchHoverCard(card, $event)"
+            @mouseleave="clearLibrarySearchHoverCard(card, $event)"
+            @mousemove="moveLibrarySearchPreview"
+            @focusin="showLibrarySearchHoverCard(card, $event)"
+            @focusout="clearLibrarySearchHoverCard(card, $event)"
           >
             <button
               type="button"
@@ -3398,6 +3436,21 @@ function changeFormat(nextFormat) {
               </select>
             </label>
           </article>
+        </div>
+        <div
+          v-if="librarySearchHoverCard?.imageUrl"
+          class="library-search-hover-preview"
+          :class="{
+            'is-left-of-cursor': librarySearchPreviewPosition.left,
+            'is-above-cursor': librarySearchPreviewPosition.above
+          }"
+          :style="{
+            '--cursor-x': `${librarySearchPreviewPosition.x}px`,
+            '--cursor-y': `${librarySearchPreviewPosition.y}px`
+          }"
+          aria-hidden="true"
+        >
+          <img :src="librarySearchHoverCard.imageUrl" alt="" />
         </div>
         <div class="library-search-actions">
           <button type="button" :disabled="!selectedLibrarySearchCount || isLibrarySearchBusy || isUndoPending" @click="resolveLibrarySearch">

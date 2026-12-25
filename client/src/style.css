@@ -394,10 +394,17 @@ h1 span { color: var(--accent); }
 .library-search-card-select strong, .library-search-card-select small { display: -webkit-box; width: 100%; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .library-search-card-select strong { color: #eee9dc; font-size: 9px; }
 .library-search-card-select small { color: #9aa692; font-size: 8px; }
+.library-search-hover-preview { --library-preview-width: min(28vw, 330px); position: fixed; z-index: 20; top: clamp(8px, calc(var(--cursor-y) + 18px), calc(100vh - min(82vh, 460px) - 12px)); left: clamp(8px, calc(var(--cursor-x) + 18px), calc(100vw - var(--library-preview-width) - 12px)); display: grid; width: var(--library-preview-width); max-height: 82vh; place-items: center; padding: 6px; border: 1px solid #52634a; border-radius: 8px; background: #101712e8; box-shadow: 0 10px 34px #000b; pointer-events: none; }
+.library-search-hover-preview.is-left-of-cursor { left: clamp(8px, calc(var(--cursor-x) - var(--library-preview-width) - 18px), calc(100vw - var(--library-preview-width) - 12px)); }
+.library-search-hover-preview.is-above-cursor { top: clamp(8px, calc(var(--cursor-y) - min(82vh, 460px) - 18px), calc(100vh - min(82vh, 460px) - 12px)); }
+.library-search-hover-preview img { display: block; width: auto; max-width: 100%; max-height: calc(82vh - 12px); border-radius: 5px; object-fit: contain; }
 .library-search-destination { display: grid; gap: 3px; margin-top: auto; color: #cbd4c5; font-size: 8px; }
 .online-room-dialog-content .library-search-destination select { padding: 5px; font-size: 9px; }
 .library-search-empty { margin: auto; color: #a3ad9c; font-size: 11px; text-align: center; }
 .library-search-actions { display: flex; flex: 0 0 auto; justify-content: center; gap: 10px; }
+@media (max-width: 700px) {
+  .library-search-hover-preview { --library-preview-width: min(40vw, 220px); }
+}
 .zone-cards { display: flex; flex: 1 1 auto; align-items: flex-start; justify-content: safe center; gap: 7px; overflow: auto; padding: 0 2px 7px; }
 .card-group { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
 .card-group.is-card-group { --group-peek: 16px; position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 0; width: max-content; }

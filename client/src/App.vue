@@ -1,9 +1,12 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from "vue";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
 import {
   clearSessionToken,
   copyDeck,
   deleteDeck,
+  explainCardRules,
   getCurrentUser,
   getDeck,
   getDeckCardPrints,
@@ -57,12 +60,19 @@ const isImporting = ref(false);
 const playtestDeck = ref(null);
 const previewCard = ref(null);
 const previewDialog = ref(null);
+const cardExplanationDialog = ref(null);
+const cardExplanation = ref("");
+const cardExplanationError = ref("");
+const isExplainingCard = ref(false);
 const previewDeckCard = ref(null);
 const printLookupIds = new WeakMap();
 const printOptions = ref([]);
 const isLoadingPrints = ref(false);
 const printError = ref("");
 const isPrintSelectorOpen = ref(false);
+const formattedCardExplanation = computed(() => DOMPurify.sanitize(
+  marked.parse(cardExplanation.value, { async: false })
+));
 
 const deckSearchQuery = ref("");
 const deckSearchResults = ref([]);
@@ -257,6 +267,42 @@ function showCardPreview(card) {
 
 function closeCardPreview() {
   previewDialog.value?.close();
+}
+
+async function explainPreviewCard() {
+  const card = previewCard.value;
+  if (!card || isExplainingCard.value) return;
+  cardExplanation.value = "";
+  cardExplanationError.value = "";
+  cardExplanationDialog.value?.showModal();
+  isExplainingCard.value = true;
+  try {
+    const { explanation } = await explainCardRules({
+      scryfallId: card.scryfallId || card.id,
+      name: card.name,
+      manaCost: card.manaCost ?? card.mana_cost ?? "",
+      manaValue: card.manaValue ?? card.mana_value ?? null,
+      colors: card.colors || [],
+      colorIdentity: card.colorIdentity || card.color_identity || [],
+      keywords: card.keywords || [],
+      rarity: card.rarity || "",
+      set: card.set || "",
+      setName: card.setName || "",
+      producedMana: card.producedMana || [],
+      typeLine: card.typeLine || card.type_line || "",
+      power: card.power ?? null,
+      toughness: card.toughness ?? null,
+      loyalty: card.loyalty ?? null,
+      oracleText: card.oracleText || "",
+      faces: card.faces || [],
+      faceIndex: card.faceIndex || 0
+    });
+    cardExplanation.value = explanation;
+  } catch (caught) {
+    cardExplanationError.value = caught.message || "Could not explain this card right now.";
+  } finally {
+    isExplainingCard.value = false;
+  }
 }
 
 async function openPrintSelector() {
@@ -946,6 +992,13 @@ async function copyDeckToCollection(deckId) {
       >
         <div class="card-preview-actions">
           <button
+            v-if="previewCard.oracleText || previewCard.faces?.some(face => face.oracleText)"
+            class="card-preview-print card-preview-explain"
+            type="button"
+            :disabled="isExplainingCard"
+            @click="explainPreviewCard"
+          >{{ isExplainingCard ? "Explaining…" : "Explain rules" }}</button>
+          <button
             v-if="canChangePrint"
             class="card-preview-print"
             type="button"
@@ -969,6 +1022,18 @@ async function copyDeckToCollection(deckId) {
               </button>
             </li>
           </ul>
+        </div>
+      </dialog>
+
+      <dialog ref="cardExplanationDialog" class="online-room-dialog card-explanation-dialog" aria-labelledby="card-explanation-title">
+        <div class="online-room-dialog-content">
+          <p class="player-kicker">AI CARD RULES</p>
+          <h2 id="card-explanation-title">Card explanation</h2>
+          <p v-if="isExplainingCard" class="card-explanation-status" role="status">Reading the card rules…</p>
+          <p v-else-if="cardExplanationError" class="card-explanation-error" role="alert">{{ cardExplanationError }}</p>
+          <div v-else class="card-explanation-text" v-html="formattedCardExplanation"></div>
+          <small>AI explanations can be incomplete. Check the card's Oracle text and official rules for a ruling.</small>
+          <button type="button" class="online-cancel-button" @click="cardExplanationDialog?.close()">Close</button>
         </div>
       </dialog>
     </main>

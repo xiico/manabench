@@ -83,9 +83,20 @@ test("card explanations send relevant metadata to the configured OpenAI model", 
   process.env.OPENAI_MODEL = "test-model";
 
   let apiRequest;
+  let usageLog;
+  t.mock.method(console, "info", (...args) => { usageLog = args; });
   t.mock.method(globalThis, "fetch", async (url, options) => {
     apiRequest = { url, options, body: JSON.parse(options.body) };
-    return new Response(JSON.stringify({ output_text: "Trample can deal excess combat damage to the defending player." }), {
+    return new Response(JSON.stringify({
+      output_text: "Trample can deal excess combat damage to the defending player.",
+      id: "resp-success",
+      usage: {
+        input_tokens: 89,
+        output_tokens: 34,
+        total_tokens: 123,
+        output_tokens_details: { reasoning_tokens: 7 }
+      }
+    }), {
       status: 200,
       headers: { "Content-Type": "application/json" }
     });
@@ -98,6 +109,14 @@ test("card explanations send relevant metadata to the configured OpenAI model", 
   assert.equal(apiRequest.url, "https://api.openai.com/v1/responses");
   assert.equal(apiRequest.options.headers.Authorization, "Bearer test-api-key");
   assert.equal(apiRequest.body.model, "test-model");
+  assert.deepEqual(usageLog, ["OpenAI card explanation token usage:", {
+    requestId: null,
+    responseId: "resp-success",
+    inputTokens: 89,
+    outputTokens: 34,
+    totalTokens: 123,
+    reasoningTokens: 7
+  }]);
   assert.deepEqual(JSON.parse(apiRequest.body.input), {
     name: "Sample Creature",
     scryfallId: "test-card-id",
@@ -117,6 +136,105 @@ test("card explanations send relevant metadata to the configured OpenAI model", 
     oracleText: "Trample",
     faces: [],
     faceIndex: 0
+  });
+});
+
+test("card explanation logs OpenAI diagnostics when a successful response has no text", async t => {
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const previousModel = process.env.OPENAI_MODEL;
+  t.after(() => {
+    if (previousApiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousApiKey;
+    if (previousModel === undefined) delete process.env.OPENAI_MODEL;
+    else process.env.OPENAI_MODEL = previousModel;
+  });
+  process.env.OPENAI_API_KEY = "test-api-key";
+  process.env.OPENAI_MODEL = "test-model";
+
+  const logs = [];
+  let usageLog;
+  t.mock.method(console, "error", (...args) => logs.push(args));
+  t.mock.method(console, "info", (...args) => { usageLog = args; });
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+    id: "resp-test",
+    status: "incomplete",
+    incomplete_details: { reason: "max_output_tokens" },
+    usage: {
+      input_tokens: 450,
+      output_tokens: 500,
+      total_tokens: 950,
+      output_tokens_details: { reasoning_tokens: 500 }
+    },
+    output: [{ type: "message", status: "incomplete", content: [{ type: "refusal", refusal: "Unable to answer." }] }]
+  }), {
+    status: 200,
+    headers: { "Content-Type": "application/json", "x-request-id": "req-test" }
+  }));
+
+  const response = await postExplanation(t, { token: userToken() });
+
+  assert.equal(response.status, 502);
+  assert.deepEqual(usageLog, ["OpenAI card explanation token usage:", {
+    requestId: "req-test",
+    responseId: "resp-test",
+    inputTokens: 450,
+    outputTokens: 500,
+    totalTokens: 950,
+    reasoningTokens: 500
+  }]);
+  assert.equal(logs[0][0], "OpenAI card explanation response contained no text:");
+  assert.deepEqual(logs[0][1], {
+    requestId: "req-test",
+    responseId: "resp-test",
+    status: "incomplete",
+    incompleteDetails: { reason: "max_output_tokens" },
+    error: null,
+    output: [{
+      type: "message",
+      status: "incomplete",
+      content: [{ type: "refusal", refusal: "Unable to answer." }]
+    }]
+  });
+});
+
+test("card explanation logs OpenAI API error details", async t => {
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const previousModel = process.env.OPENAI_MODEL;
+  t.after(() => {
+    if (previousApiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousApiKey;
+    if (previousModel === undefined) delete process.env.OPENAI_MODEL;
+    else process.env.OPENAI_MODEL = previousModel;
+  });
+  process.env.OPENAI_API_KEY = "test-api-key";
+  process.env.OPENAI_MODEL = "test-model";
+
+  const logs = [];
+  t.mock.method(console, "error", (...args) => logs.push(args));
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+    error: { message: "The model is not available.", type: "invalid_request_error", code: "model_not_found", param: "model" }
+  }), {
+    status: 404,
+    headers: { "Content-Type": "application/json", "x-request-id": "req-error" }
+  }));
+
+  const response = await postExplanation(t, { token: userToken() });
+
+  assert.equal(response.status, 502);
+  assert.equal(logs[0][0], "OpenAI card explanation request failed:");
+  assert.deepEqual(logs[0][1], {
+    httpStatus: 404,
+    requestId: "req-error",
+    responseId: undefined,
+    status: undefined,
+    incompleteDetails: undefined,
+    error: {
+      message: "The model is not available.",
+      type: "invalid_request_error",
+      code: "model_not_found",
+      param: "model"
+    },
+    output: []
   });
 });
 
