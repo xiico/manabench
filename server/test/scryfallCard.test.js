@@ -78,6 +78,7 @@ test("normalizes face-level data when the card has multiple faces", () => {
   assert.equal(card.faces.length, 2);
   assert.equal(card.power, "2");
   assert.equal(card.toughness, "3");
+  assert.equal(card.loyalty, "1");
   assert.equal(card.faces[1].power, "3");
   assert.equal(card.faces[0].manaCost, "{2}{G}");
   assert.equal(card.faces[0].loyalty, "1");

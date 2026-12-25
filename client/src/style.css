@@ -472,8 +472,8 @@ h1 span { color: var(--accent); }
 .card-preview-dialog { position: fixed; inset: 0; max-width: min(90vw, 488px); max-height: 90vh; overflow: visible; margin: auto; padding: 0; border: 0; border-radius: 10px; color: inherit; background: transparent; }
 .card-preview-dialog::backdrop { background: #050906d9; backdrop-filter: blur(2px); }
 .card-preview-dialog > img { display: block; max-width: 90vw; max-height: 90vh; border-radius: 10px; box-shadow: 0 18px 70px #000a; }
-.card-preview-actions { position: absolute; z-index: 1; top: 10px; right: 10px; display: flex; align-items: center; gap: 7px; }
-.card-preview-print { min-height: 34px; padding: 0 10px; border: 1px solid #ffffff80; border-radius: 17px; color: #fff; background: #101712e8; font-size: 10px; }
+.card-preview-actions { position: absolute; z-index: 1; top: 10px; right: 10px; display: flex; align-items: center; gap: 5px; }
+.card-preview-print { min-height: 26px; padding: 0 7px; border: 1px solid #ffffff80; border-radius: 17px; color: #fff; background: #101712e8; font-size: 8px; }
 .card-preview-print:hover:not(:disabled) { background: #2b382f; }
 .card-preview-close { position: absolute; z-index: 1; top: 10px; right: 10px; width: 34px; height: 34px; border: 1px solid #ffffff80; border-radius: 50%; color: #fff; background: #101712d9; font-size: 24px; line-height: 1; }
 .card-preview-close:hover { background: #2b382f; }
