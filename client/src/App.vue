@@ -188,8 +188,14 @@ function addCard(card) {
     existing.faces = card.faces || existing.faces || [];
     existing.manaCost = card.mana_cost ?? existing.manaCost ?? "";
     existing.manaValue = card.mana_value ?? existing.manaValue ?? null;
+    existing.keywords = card.keywords || existing.keywords || [];
+    existing.rarity = card.rarity || existing.rarity || "";
+    existing.set = card.set || existing.set || "";
+    existing.setName = card.setName || existing.setName || "";
+    existing.producedMana = card.producedMana || existing.producedMana || [];
     existing.power = card.power ?? existing.power ?? null;
     existing.toughness = card.toughness ?? existing.toughness ?? null;
+    existing.loyalty = card.loyalty ?? existing.loyalty ?? null;
     existing.colors = card.colors || existing.colors || [];
     existing.colorIdentity = card.color_identity || existing.colorIdentity || [];
     existing.metadataSource = "scryfall";
@@ -206,8 +212,14 @@ function createDeckCard(card, quantity) {
     typeLine: card.type_line || "",
     manaCost: card.mana_cost || "",
     manaValue: card.mana_value ?? null,
+    keywords: card.keywords || [],
+    rarity: card.rarity || "",
+    set: card.set || "",
+    setName: card.setName || "",
+    producedMana: card.producedMana || [],
     power: card.power ?? null,
     toughness: card.toughness ?? null,
+    loyalty: card.loyalty ?? null,
     colors: card.colors || [],
     colorIdentity: card.color_identity || [],
     metadataSource: "scryfall",
@@ -277,8 +289,14 @@ function selectPrint(print) {
     typeLine: print.type_line,
     manaCost: print.mana_cost,
     manaValue: print.mana_value,
+    keywords: print.keywords,
+    rarity: print.rarity,
+    set: print.set,
+    setName: print.setName,
+    producedMana: print.producedMana,
     power: print.power,
     toughness: print.toughness,
+    loyalty: print.loyalty,
     colors: print.colors,
     colorIdentity: print.color_identity,
     metadataSource: "scryfall",

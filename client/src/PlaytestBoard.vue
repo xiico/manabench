@@ -1,7 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
 import { io } from "socket.io-client";
-import { getOpponentDecks, getPlayerDeck, getRecentPlayers, searchCards } from "./api";
+import { explainCardRules, getOpponentDecks, getPlayerDeck, getRecentPlayers, searchCards } from "./api";
 
 const props = defineProps({
   deck: { type: Object, required: true },
@@ -17,6 +19,13 @@ const multiplayerRoom = ref(null);
 const liveDialog = ref(null);
 const lifeHistoryDialog = ref(null);
 const lifeHistory = ref([]);
+const cardExplanationDialog = ref(null);
+const cardExplanation = ref("");
+const cardExplanationError = ref("");
+const isExplainingCard = ref(false);
+const formattedCardExplanation = computed(() => DOMPurify.sanitize(
+  marked.parse(cardExplanation.value, { async: false })
+));
 const libraryActionDialog = ref(null);
 const librarySearchDialog = ref(null);
 const tokenDialog = ref(null);
@@ -1185,8 +1194,18 @@ async function createToken(card) {
     imageUrl: card.imageUrl || "",
     typeLine: card.type_line || "",
     oracleText: card.oracleText || "",
+    manaCost: card.mana_cost || "",
+    manaValue: card.mana_value ?? null,
+    colors: card.colors || [],
+    colorIdentity: card.color_identity || [],
+    keywords: card.keywords || [],
+    rarity: card.rarity || "",
+    set: card.set || "",
+    setName: card.setName || "",
+    producedMana: card.producedMana || [],
     power: card.power ?? null,
     toughness: card.toughness ?? null,
+    loyalty: card.loyalty ?? null,
     faces: card.faces || []
   };
   try {
@@ -1206,6 +1225,42 @@ async function createToken(card) {
     tokenDialog.value?.close();
   } finally {
     isCreatingToken.value = false;
+  }
+}
+
+async function explainCard(card, event) {
+  if (isExplainingCard.value || card.faceDown || !hasOracleText(card)) return;
+  if (event) closeCardActionMenu(event);
+  cardExplanation.value = "";
+  cardExplanationError.value = "";
+  cardExplanationDialog.value?.showModal();
+  isExplainingCard.value = true;
+  try {
+    const { explanation } = await explainCardRules({
+      scryfallId: card.scryfallId,
+      name: card.name,
+      manaCost: card.manaCost || "",
+      manaValue: card.manaValue ?? null,
+      colors: card.colors || [],
+      colorIdentity: card.colorIdentity || [],
+      keywords: card.keywords || [],
+      rarity: card.rarity || "",
+      set: card.set || "",
+      setName: card.setName || "",
+      producedMana: card.producedMana || [],
+      typeLine: card.typeLine || "",
+      power: card.power ?? null,
+      toughness: card.toughness ?? null,
+      loyalty: card.loyalty ?? null,
+      oracleText: card.oracleText || "",
+      faces: card.faces || [],
+      faceIndex: card.faceIndex || 0
+    });
+    cardExplanation.value = explanation;
+  } catch (caught) {
+    cardExplanationError.value = caught.message || "Could not explain this card right now.";
+  } finally {
+    isExplainingCard.value = false;
   }
 }
 
@@ -2780,6 +2835,7 @@ function changeFormat(nextFormat) {
                   </button>
                   <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
+                    <button v-if="!card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="isExplainingCard" @click="explainCard(card, $event)">Explain rules</button>
                     <button v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="activateAbility(card); closeCardActionMenu($event)">Activate ability</button>
                     <span v-if="isEnchantment(card) && card.zone !== 'stack' && card.stackTargetId">Target: {{ stackTargetLabel(card) }}</span>
                     <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
@@ -3121,6 +3177,7 @@ function changeFormat(nextFormat) {
                 </button>
                 <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
+                  <button v-if="!card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="isExplainingCard" @click="explainCard(card, $event)">Explain rules</button>
                   <button v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="activateAbility(card); closeCardActionMenu($event)">Activate ability</button>
                   <span v-if="isEnchantment(card) && card.zone !== 'stack' && card.stackTargetId">Target: {{ stackTargetLabel(card) }}</span>
                   <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
@@ -3249,6 +3306,13 @@ function changeFormat(nextFormat) {
             </button>
           </div>
           <p v-else class="preview-empty">Hover a card to view it here.</p>
+          <button
+            v-if="pinnedCardId && focusedCard && !focusedCard.faceDown && hasOracleText(focusedCard)"
+            class="preview-explain-button"
+            type="button"
+            :disabled="isExplainingCard"
+            @click="explainCard(focusedCard)"
+          >Explain rules</button>
         </section>
       </section>
 
@@ -3256,6 +3320,18 @@ function changeFormat(nextFormat) {
         <span>Combat</span>
       </div>
     </main>
+
+    <dialog ref="cardExplanationDialog" class="online-room-dialog card-explanation-dialog" aria-labelledby="card-explanation-title">
+      <div class="online-room-dialog-content">
+        <p class="player-kicker">AI CARD RULES</p>
+        <h2 id="card-explanation-title">Card explanation</h2>
+        <p v-if="isExplainingCard" class="card-explanation-status" role="status">Reading the card rules…</p>
+        <p v-else-if="cardExplanationError" class="card-explanation-error" role="alert">{{ cardExplanationError }}</p>
+        <div v-else class="card-explanation-text" v-html="formattedCardExplanation"></div>
+        <small>AI explanations can be incomplete. Check the card's Oracle text and official rules for a ruling.</small>
+        <button type="button" class="online-cancel-button" @click="cardExplanationDialog?.close()">Close</button>
+      </div>
+    </dialog>
 
     <dialog ref="lifeHistoryDialog" class="online-room-dialog life-history-dialog" aria-labelledby="life-history-title">
       <div class="online-room-dialog-content">

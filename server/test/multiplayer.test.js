@@ -97,12 +97,29 @@ test("private hands, libraries, and face-down cards stay hidden from the opponen
   hiddenCard.faceDown = true;
   hiddenCard.power = "2";
   hiddenCard.toughness = "2";
+  hiddenCard.manaCost = "{1}{G}";
+  hiddenCard.manaValue = 2;
+  hiddenCard.colors = ["G"];
+  hiddenCard.colorIdentity = ["G"];
+  hiddenCard.keywords = ["Trample"];
+  hiddenCard.oracleText = "Trample";
   const faceDownView = publicState(room, "bravo").game.cards.find((card) => card.gameId === hiddenCard.gameId);
   assert.equal(faceDownView.name, "Face-down card");
   assert.equal(faceDownView.imageUrl, "");
   assert.deepEqual(faceDownView.faces, []);
+  assert.equal(faceDownView.scryfallId, "");
+  assert.deepEqual(faceDownView.keywords, []);
+  assert.equal(faceDownView.manaCost, "");
+  assert.equal(faceDownView.oracleText, "");
   assert.equal(faceDownView.power, null);
   assert.equal(faceDownView.toughness, null);
+
+  hiddenCard.faceDown = false;
+  const exposedView = publicState(room, "bravo").game.cards.find((card) => card.gameId === hiddenCard.gameId);
+  assert.equal(exposedView.scryfallId, hiddenCard.scryfallId);
+  assert.equal(exposedView.manaCost, "{1}{G}");
+  assert.deepEqual(exposedView.colors, ["G"]);
+  assert.deepEqual(exposedView.keywords, ["Trample"]);
 });
 
 test("game actions update shared state and cannot modify another player's cards", () => {

@@ -345,11 +345,22 @@ function publicGameSnapshot(room, game, viewerId) {
         zone: card.zone === "stack" ? "stack" : (["battlefield", "combat"].includes(card.zone)
           ? card.controllerId || card.ownerId
           : card.ownerId) === viewerId ? card.zone : `opponent-${card.zone}`,
+        scryfallId: hidden ? "" : card.scryfallId,
         name: hidden ? "Face-down card" : card.name,
         imageUrl: hidden ? "" : card.imageUrl,
         typeLine: hidden ? "" : card.typeLine,
         oracleText: hidden ? "" : card.oracleText,
         faces: hidden ? [] : card.faces,
+        manaCost: hidden ? "" : card.manaCost || "",
+        manaValue: hidden ? null : card.manaValue ?? null,
+        colors: hidden ? [] : card.colors || [],
+        colorIdentity: hidden ? [] : card.colorIdentity || [],
+        keywords: hidden ? [] : card.keywords || [],
+        rarity: hidden ? "" : card.rarity || "",
+        set: hidden ? "" : card.set || "",
+        setName: hidden ? "" : card.setName || "",
+        producedMana: hidden ? [] : card.producedMana || [],
+        loyalty: hidden ? null : card.loyalty ?? null,
         isToken: Boolean(card.isToken),
         isAbility: Boolean(card.isAbility),
         abilitySourceId: card.abilitySourceId || null,
@@ -661,6 +672,13 @@ function normalizeTokenData(token) {
     typeof token.imageUrl !== "string" || token.imageUrl.length > 2048 || !isScryfallImageUrl(token.imageUrl) ||
     typeof token.typeLine !== "string" || token.typeLine.length > 200 ||
     typeof token.oracleText !== "string" || token.oracleText.length > 4000 ||
+    (token.manaCost !== undefined && (typeof token.manaCost !== "string" || token.manaCost.length > 120)) ||
+    (token.manaValue !== null && token.manaValue !== undefined && (typeof token.manaValue !== "number" || !Number.isFinite(token.manaValue) || token.manaValue < 0 || token.manaValue > 100)) ||
+    ["keywords", "colors", "colorIdentity", "producedMana"].some(key => token[key] !== undefined &&
+      (!Array.isArray(token[key]) || token[key].length > 10 || token[key].some(value => typeof value !== "string" || value.length > 32))) ||
+    ["rarity", "set", "setName"].some(key => token[key] !== undefined &&
+      (typeof token[key] !== "string" || token[key].length > (key === "setName" ? 120 : 32))) ||
+    (token.loyalty !== null && token.loyalty !== undefined && (typeof token.loyalty !== "string" || token.loyalty.length > 20)) ||
     (token.power !== null && token.power !== undefined && (typeof token.power !== "string" || token.power.length > 20)) ||
     (token.toughness !== null && token.toughness !== undefined && (typeof token.toughness !== "string" || token.toughness.length > 20)) ||
     !Array.isArray(token.faces) || token.faces.length > 2) {
@@ -671,6 +689,9 @@ function normalizeTokenData(token) {
     if (!face || typeof face !== "object" || typeof face.name !== "string" ||
       face.name.length > 100 || typeof face.typeLine !== "string" || face.typeLine.length > 200 ||
       typeof face.oracleText !== "string" || face.oracleText.length > 4000 ||
+      (face.manaCost !== undefined && (typeof face.manaCost !== "string" || face.manaCost.length > 120)) ||
+      (face.loyalty !== null && face.loyalty !== undefined && (typeof face.loyalty !== "string" || face.loyalty.length > 20)) ||
+      (face.colors !== undefined && (!Array.isArray(face.colors) || face.colors.length > 6 || face.colors.some(color => typeof color !== "string" || color.length > 8))) ||
       (face.power !== null && face.power !== undefined && (typeof face.power !== "string" || face.power.length > 20)) ||
       (face.toughness !== null && face.toughness !== undefined && (typeof face.toughness !== "string" || face.toughness.length > 20)) ||
       typeof face.imageUrl !== "string" || face.imageUrl.length > 2048 || !isScryfallImageUrl(face.imageUrl)) {
@@ -678,22 +699,35 @@ function normalizeTokenData(token) {
     }
     return {
       name: face.name,
+      manaCost: face.manaCost || "",
       typeLine: face.typeLine,
       oracleText: face.oracleText,
       imageUrl: face.imageUrl,
       power: face.power ?? null,
-      toughness: face.toughness ?? null
+      toughness: face.toughness ?? null,
+      loyalty: face.loyalty ?? null,
+      colors: face.colors || []
     };
   });
 
   return {
     scryfallId: token.scryfallId,
     name: token.name.trim(),
+    manaCost: token.manaCost || "",
+    manaValue: token.manaValue ?? null,
+    colors: token.colors || [],
+    colorIdentity: token.colorIdentity || [],
+    keywords: token.keywords || [],
+    rarity: token.rarity || "",
+    set: token.set || "",
+    setName: token.setName || "",
+    producedMana: token.producedMana || [],
     imageUrl: token.imageUrl,
     typeLine: token.typeLine,
     oracleText: token.oracleText,
     power: token.power ?? null,
     toughness: token.toughness ?? null,
+    loyalty: token.loyalty ?? null,
     faces
   };
 }

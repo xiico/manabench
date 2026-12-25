@@ -211,7 +211,7 @@ h1 span { color: var(--accent); }
 .history-toolbar button:hover:not(:disabled) { border-color: var(--accent); background: #c6e47b14; }
 .history-toolbar button:disabled { cursor: not-allowed; opacity: .45; }
 .history-toolbar span { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.game-table { --zone-gap: 5px; position: relative; display: grid; height: auto; min-height: 0; flex: 1 1 auto; grid-template-columns: minmax(76px, .62fr) minmax(0, 3fr) minmax(76px, .62fr); grid-template-rows: 36px minmax(0, .96fr) minmax(0, .8fr) minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--zone-gap); overflow: hidden; padding: 5px 13px 7px; background: radial-gradient(ellipse at 50% 50%, #344331 0, #273329 42%, #19241d 100%); }
+.game-table { --zone-gap: 5px; position: relative; display: grid; height: auto; min-height: 0; flex: 1 1 auto; grid-template-columns: minmax(76px, .62fr) minmax(0, 2.8fr) minmax(120px, .9fr); grid-template-rows: 36px minmax(0, .96fr) minmax(0, .8fr) minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--zone-gap); overflow: hidden; padding: 5px 13px 7px; background: radial-gradient(ellipse at 50% 50%, #344331 0, #273329 42%, #19241d 100%); }
 .opponent-half, .opponent-board, .game-zones { display: contents; }
 .opponent-heading { grid-area: 1 / 1 / 2 / 4; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 470px 0 180px; }
 .opponent-heading.multiplayer-heading { padding-right: 470px; }
@@ -301,12 +301,25 @@ h1 span { color: var(--accent); }
 .preview-card-image { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; border-radius: 7px; object-fit: contain; box-shadow: 0 4px 14px #000b; }
 .preview-close { position: absolute; top: 3px; right: 3px; width: 23px; height: 23px; border: 1px solid #a5b88a; border-radius: 50%; color: #fff; background: #101712e8; font-size: 17px; line-height: 1; cursor: pointer; }
 .preview-empty { margin: auto; color: #93a08a; font-size: 9px; text-align: center; }
+.preview-explain-button { flex: 0 0 auto; padding: 5px; border: 1px solid #52634a; border-radius: 4px; color: var(--accent); background: #1a251c; font-size: 9px; cursor: pointer; }
+.preview-explain-button:disabled { cursor: not-allowed; opacity: .5; }
+.card-explanation-dialog { max-height: min(80vh, 700px); overflow: auto; }
+.card-explanation-text, .card-explanation-status, .card-explanation-error { margin: 4px 0; color: #d8ddcf; font-size: 13px; line-height: 1.6; }
+.card-explanation-text > :first-child { margin-top: 0; }
+.card-explanation-text > :last-child { margin-bottom: 0; }
+.card-explanation-text p { margin: 0 0 10px; }
+.card-explanation-text h1, .card-explanation-text h2, .card-explanation-text h3 { margin: 12px 0 5px; color: #e6eddc; font-size: 14px; }
+.card-explanation-text ul, .card-explanation-text ol { margin: 5px 0 10px; padding-left: 22px; }
+.card-explanation-text li + li { margin-top: 3px; }
+.card-explanation-text strong { color: #e6eddc; }
+.card-explanation-text code { padding: 1px 4px; border-radius: 3px; background: #101712; font-family: "DM Mono", monospace; font-size: .9em; }
+.card-explanation-error { color: #f0a59b; }
 .local-player-info { grid-area: 5 / 1; display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 5px; }
 .local-deck-select { width: 100%; min-width: 0; padding: 4px; border: 1px solid #3d4c40; border-radius: 4px; color: #d8ddcf; background: #111a14; font-size: 8px; }
 .live-deck-label { width: 100%; min-width: 0; overflow: hidden; color: #d8ddcf; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
 .zone-hand { grid-area: 7 / 2; border-color: #a7ba8970; background: #111b15a8; }
 .zone-hand .zone-cards { justify-content: center; }
-.game-table.commander-format { grid-template-columns: minmax(76px, .62fr) minmax(0, 3fr) minmax(150px, .65fr) minmax(76px, .62fr); }
+.game-table.commander-format { grid-template-columns: minmax(76px, .62fr) minmax(0, 2.8fr) minmax(150px, .65fr) minmax(130px, .95fr); }
 .commander-format .opponent-heading { grid-area: 1 / 1 / 2 / 5; }
 .commander-format .zone-opponent-hand { grid-area: 2 / 2; }
 .commander-format .zone-opponent-command { grid-area: 2 / 3; }
