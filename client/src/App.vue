@@ -206,6 +206,7 @@ function addCard(card) {
     existing.power = card.power ?? existing.power ?? null;
     existing.toughness = card.toughness ?? existing.toughness ?? null;
     existing.loyalty = card.loyalty ?? existing.loyalty ?? null;
+    existing.defense = card.defense ?? existing.defense ?? null;
     existing.colors = card.colors || existing.colors || [];
     existing.colorIdentity = card.color_identity || existing.colorIdentity || [];
     existing.metadataSource = "scryfall";
@@ -230,6 +231,7 @@ function createDeckCard(card, quantity) {
     power: card.power ?? null,
     toughness: card.toughness ?? null,
     loyalty: card.loyalty ?? null,
+    defense: card.defense ?? null,
     colors: card.colors || [],
     colorIdentity: card.color_identity || [],
     metadataSource: "scryfall",
@@ -294,6 +296,7 @@ async function explainPreviewCard() {
       power: card.power ?? null,
       toughness: card.toughness ?? null,
       loyalty: card.loyalty ?? null,
+      defense: card.defense ?? null,
       oracleText: card.oracleText || "",
       faces: card.faces || [],
       faceIndex: card.faceIndex || 0
@@ -344,6 +347,7 @@ function selectPrint(print) {
     power: print.power,
     toughness: print.toughness,
     loyalty: print.loyalty,
+    defense: print.defense,
     colors: print.colors,
     colorIdentity: print.color_identity,
     metadataSource: "scryfall",

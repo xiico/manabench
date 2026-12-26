@@ -103,7 +103,7 @@ function normalizeExplanationCard(card) {
     !isBoundedString(card.setName ?? "", 120) ||
     !isStringList(card.colors ?? []) || !isStringList(card.colorIdentity ?? []) ||
     !isStringList(card.keywords ?? []) || !isStringList(card.producedMana ?? []) ||
-    ![card.power, card.toughness, card.loyalty].every(value => value == null || isBoundedString(value, 20)) ||
+    ![card.power, card.toughness, card.loyalty, card.defense].every(value => value == null || isBoundedString(value, 20)) ||
     !(card.manaValue == null || (typeof card.manaValue === "number" && Number.isFinite(card.manaValue) && card.manaValue >= 0 && card.manaValue <= 100)) ||
     !(card.faceIndex == null || (Number.isInteger(card.faceIndex) && card.faceIndex >= 0 && card.faceIndex <= 1)) ||
     !Array.isArray(card.faces) || card.faces.length > 2) {
@@ -118,7 +118,7 @@ function normalizeExplanationCard(card) {
       !isBoundedString(face.typeLine ?? "", 200) ||
       !isBoundedString(face.oracleText ?? "", 4000) ||
       !isBoundedString(face.imageUrl ?? "", 2048) ||
-      ![face.power, face.toughness, face.loyalty].every(value => value == null || isBoundedString(value, 20)) ||
+      ![face.power, face.toughness, face.loyalty, face.defense].every(value => value == null || isBoundedString(value, 20)) ||
       !isStringList(face.colors ?? [], 6, 8)) {
       return null;
     }
@@ -131,6 +131,7 @@ function normalizeExplanationCard(card) {
       power: face.power ?? null,
       toughness: face.toughness ?? null,
       loyalty: face.loyalty ?? null,
+      defense: face.defense ?? null,
       colors: face.colors || []
     });
   }
@@ -151,6 +152,7 @@ function normalizeExplanationCard(card) {
     power: card.power ?? null,
     toughness: card.toughness ?? null,
     loyalty: card.loyalty ?? null,
+    defense: card.defense ?? null,
     oracleText: card.oracleText,
     faces,
     faceIndex: card.faceIndex ?? 0
@@ -176,7 +178,7 @@ router.post("/explain", requireAuth, explanationRateLimit, async (req, res, next
   if (card.scryfallId) {
     try {
       storedCard = await Card.findOne({ scryfallId: card.scryfallId })
-        .select("scryfallId name imageUrl typeLine manaCost manaValue keywords rarity set setName producedMana power toughness loyalty colors colorIdentity metadataSource oracleText faces rulesExplanation rulesExplanationCacheKey")
+        .select("scryfallId name imageUrl typeLine manaCost manaValue keywords rarity set setName producedMana power toughness loyalty defense colors colorIdentity metadataSource oracleText faces rulesExplanation rulesExplanationCacheKey")
         .lean();
       if (storedCard) {
         cardData = normalizeExplanationCard({ ...storedCard, faceIndex: card.faceIndex });

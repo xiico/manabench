@@ -18,7 +18,7 @@ const playableZones = new Set(["hand", "stack", "battlefield", "combat", "gravey
 const cardAttributeZones = new Set(["battlefield", "combat"]);
 const faceDownZones = new Set(["hand", "battlefield", "combat", "exile"]);
 const concealedZones = new Set(["hand", "exile"]);
-const cardCounterTypes = new Set(["Power", "Toughness", "+1/+1", "-1/-1", "Loyalty", "Lore", "Stun", "Charge"]);
+const cardCounterTypes = new Set(["Power", "Toughness", "Defense", "+1/+1", "-1/-1", "Loyalty", "Lore", "Stun", "Charge"]);
 const counterKinds = new Set(["standard", "keyword", "custom"]);
 const flowSteps = [
   { phase: "Beginning", step: "Untap step", hasPriority: false },
@@ -54,6 +54,19 @@ function isLandCard(card) {
 
 function isEnchantment(card) {
   return /\bEnchantment\b/i.test(card.typeLine || "");
+}
+
+function isBattleCard(card) {
+  return /\bBattle\b/i.test(card.typeLine || "");
+}
+
+function initializeBattleDefense(card) {
+  if (!isBattleCard(card) || card.counters.some((counter) => counter.name.toLowerCase() === "defense" &&
+    (counter.kind || "standard") === "standard")) return;
+  const defense = String(card.defense ?? "");
+  if (/^\d+$/.test(defense)) {
+    card.counters.push({ name: "Defense", kind: "standard", count: Number(defense) });
+  }
 }
 
 function resolvedSpellZone(card) {
@@ -137,6 +150,7 @@ function makeCard(card, ownerId, zone) {
     counterDraft: "+1/+1",
     counterNameDraft: "",
     attackTargetId: null,
+    defenderId: null,
     stackTargetId: null,
     blockedAttackerId: null,
     damageAssignment: null,
@@ -265,6 +279,9 @@ function passStackPriority(game, userId, now = Date.now()) {
       removeGameCard(game, top);
     } else {
       const destination = resolvedSpellZone(top);
+      if (destination === "battlefield" && isBattleCard(top) && !top.defenderId) {
+        throw new Error("Choose a defender for this Battle before it resolves.");
+      }
       clearCombatLinksForCard(game, top);
       if (destination !== "battlefield") top.stackTargetId = null;
       moveGameCardToZone(top, destination);
@@ -367,6 +384,7 @@ function publicGameSnapshot(room, game, viewerId) {
         setName: hidden ? "" : card.setName || "",
         producedMana: hidden ? [] : card.producedMana || [],
         loyalty: hidden ? null : card.loyalty ?? null,
+        defense: hidden ? null : card.defense ?? null,
         isToken: Boolean(card.isToken),
         isAbility: Boolean(card.isAbility),
         abilitySourceId: card.abilitySourceId || null,
@@ -380,6 +398,7 @@ function publicGameSnapshot(room, game, viewerId) {
         toughness: hidden ? null : card.toughness ?? null,
         attackTargetId: hidden ? null : card.attackTargetId || null,
         stackTargetId: hidden ? null : card.stackTargetId || null,
+        defenderId: hidden ? null : card.defenderId || null,
         blockedAttackerId: hidden ? null : card.blockedAttackerId || null,
         damageAssignment: hidden ? null : card.damageAssignment || null,
         markedDamage: hidden ? 0 : card.markedDamage || 0,
@@ -481,18 +500,24 @@ function currentPower(card) {
   return Number(printedPower) + powerModifier;
 }
 
-function refreshMarkedDamage(game) {
-  for (const card of game.cards) card.markedDamage = 0;
-  for (const attacker of game.cards) {
-    for (const assignment of attacker.damageAssignment?.blockers || []) {
-      const blocker = findCard(game, assignment.gameId);
-      if (blocker) {
-        blocker.markedDamage += assignment.amount;
-        const blockerPower = currentPower(blocker);
-        if (blockerPower !== null) attacker.markedDamage += Math.max(0, blockerPower);
-      }
-    }
-  }
+function applyLoyaltyDamage(card, amount) {
+  if (!amount) return;
+  const counter = card.counters.find((item) => item.name.toLowerCase() === "loyalty");
+  const startingLoyalty = Number.parseInt(card.loyalty, 10);
+  const loyalty = counter?.count ?? (Number.isInteger(startingLoyalty) ? startingLoyalty : 0);
+  const nextLoyalty = Math.max(0, loyalty - amount);
+  if (counter) counter.count = nextLoyalty;
+  else card.counters.push({ name: "Loyalty", kind: "standard", count: nextLoyalty });
+}
+
+function applyBattleDamage(card, amount) {
+  if (!amount) return;
+  let counter = card.counters.find((item) => item.name.toLowerCase() === "defense" && (item.kind || "standard") === "standard");
+  const printedDefense = String(card.defense ?? "");
+  const defense = counter?.count ?? (/^\d+$/.test(printedDefense) ? Number(printedDefense) : 0);
+  const nextDefense = Math.max(0, defense - amount);
+  if (counter) counter.count = nextDefense;
+  else card.counters.push({ name: "Defense", kind: "standard", count: nextDefense });
 }
 
 function clearCombatLinksForCard(game, card) {
@@ -515,7 +540,6 @@ function clearCombatLinksForCard(game, card) {
   card.blockedAttackerId = null;
   card.damageAssignment = null;
   card.markedDamage = 0;
-  refreshMarkedDamage(game);
 }
 
 function resetCombatDamage(game) {
@@ -608,17 +632,24 @@ function resetCardForZoneChange(card) {
   card.counters = [];
   card.faceDown = false;
   card.faceIndex = 0;
+  card.defenderId = null;
 }
 
 function moveGameCardToZone(card, zone) {
   const inPlayZone = (value) => ["battlefield", "combat"].includes(value);
   const preserveFaceDown = card.faceDown && concealedZones.has(card.zone) && concealedZones.has(zone);
+  const preserveBattleDefender = isBattleCard(card) &&
+    ((card.zone === "hand" && zone === "stack") || (card.zone === "stack" && zone === "battlefield"))
+    ? card.defenderId
+    : null;
   if (card.zone !== zone && !(inPlayZone(card.zone) && inPlayZone(zone))) {
     resetCardForZoneChange(card);
+    card.defenderId = preserveBattleDefender || null;
     if (preserveFaceDown) card.faceDown = true;
     card.position = null;
   }
   card.zone = zone;
+  if (inPlayZone(zone)) initializeBattleDefense(card);
 }
 
 function requestUndo(room, userId, actionCount) {
@@ -685,6 +716,7 @@ function normalizeTokenData(token) {
     ["rarity", "set", "setName"].some(key => token[key] !== undefined &&
       (typeof token[key] !== "string" || token[key].length > (key === "setName" ? 120 : 32))) ||
     (token.loyalty !== null && token.loyalty !== undefined && (typeof token.loyalty !== "string" || token.loyalty.length > 20)) ||
+    (token.defense !== null && token.defense !== undefined && (typeof token.defense !== "string" || token.defense.length > 20)) ||
     (token.power !== null && token.power !== undefined && (typeof token.power !== "string" || token.power.length > 20)) ||
     (token.toughness !== null && token.toughness !== undefined && (typeof token.toughness !== "string" || token.toughness.length > 20)) ||
     !Array.isArray(token.faces) || token.faces.length > 2) {
@@ -697,6 +729,7 @@ function normalizeTokenData(token) {
       typeof face.oracleText !== "string" || face.oracleText.length > 4000 ||
       (face.manaCost !== undefined && (typeof face.manaCost !== "string" || face.manaCost.length > 120)) ||
       (face.loyalty !== null && face.loyalty !== undefined && (typeof face.loyalty !== "string" || face.loyalty.length > 20)) ||
+      (face.defense !== null && face.defense !== undefined && (typeof face.defense !== "string" || face.defense.length > 20)) ||
       (face.colors !== undefined && (!Array.isArray(face.colors) || face.colors.length > 6 || face.colors.some(color => typeof color !== "string" || color.length > 8))) ||
       (face.power !== null && face.power !== undefined && (typeof face.power !== "string" || face.power.length > 20)) ||
       (face.toughness !== null && face.toughness !== undefined && (typeof face.toughness !== "string" || face.toughness.length > 20)) ||
@@ -712,6 +745,7 @@ function normalizeTokenData(token) {
       power: face.power ?? null,
       toughness: face.toughness ?? null,
       loyalty: face.loyalty ?? null,
+      defense: face.defense ?? null,
       colors: face.colors || []
     };
   });
@@ -734,6 +768,7 @@ function normalizeTokenData(token) {
     power: token.power ?? null,
     toughness: token.toughness ?? null,
     loyalty: token.loyalty ?? null,
+    defense: token.defense ?? null,
     faces
   };
 }
@@ -971,7 +1006,7 @@ function applyAction(room, userId, action) {
       }
       const token = normalizeTokenData(action.token);
       for (let index = 0; index < action.count; index += 1) {
-        game.cards.push({
+        const tokenCard = {
           ...token,
           gameId: randomUUID(),
           ownerId: userId,
@@ -983,6 +1018,7 @@ function applyAction(room, userId, action) {
           counterDraft: "+1/+1",
           counterNameDraft: "",
           attackTargetId: null,
+          defenderId: null,
           blockedAttackerId: null,
           damageAssignment: null,
           markedDamage: 0,
@@ -991,7 +1027,9 @@ function applyAction(room, userId, action) {
           position: null,
           faceIndex: 0,
           isToken: true
-        });
+        };
+        initializeBattleDefense(tokenCard);
+        game.cards.push(tokenCard);
       }
       break;
     }
@@ -1033,6 +1071,12 @@ function applyAction(room, userId, action) {
         }
         if (member.zone === "hand" && destination === "stack" && isLandCard(member)) {
           throw new Error("Lands are played directly to the battlefield.");
+        }
+        if (member.zone === "hand" && destination === "stack" && isBattleCard(member) && !member.defenderId) {
+          throw new Error("Choose a defender for this Battle before casting it.");
+        }
+        if (member.zone === "stack" && destination === "battlefield" && isBattleCard(member) && !member.defenderId) {
+          throw new Error("Choose a defender for this Battle before it resolves.");
         }
         if (destination === "stack" && isLandCard(member)) {
           throw new Error("Lands cannot be put on the stack.");
@@ -1121,7 +1165,6 @@ function applyAction(room, userId, action) {
       if (!cardAttributeZones.has(card.zone)) throw new Error("Card attributes can only be changed in play areas.");
       if (card.faceIndex !== action.faceIndex && card.damageAssignment) {
         card.damageAssignment = null;
-        refreshMarkedDamage(game);
       }
       card.faceIndex = action.faceIndex;
       break;
@@ -1136,15 +1179,18 @@ function applyAction(room, userId, action) {
       if (!cardAttributeZones.has(card.zone)) throw new Error("Counters can only be changed in play areas.");
       const name = action.name;
       const counter = card.counters.find((item) => item.name.toLowerCase() === name.toLowerCase() && (item.kind || "standard") === kind);
+      const isDefenseCounter = kind === "standard" && name.toLowerCase() === "defense";
       if (counter) {
+        if (isDefenseCounter && counter.count + action.amount < 0) {
+          throw new Error("Defense counters cannot be negative.");
+        }
         counter.count += action.amount;
-        if (counter.count <= 0) card.counters = card.counters.filter((item) => item !== counter);
+        if (counter.count <= 0 && !isDefenseCounter) card.counters = card.counters.filter((item) => item !== counter);
       } else if (action.amount > 0) {
         card.counters.push({ name, kind, count: 1 });
       }
       if (card.damageAssignment) {
         card.damageAssignment = null;
-        refreshMarkedDamage(game);
       }
       break;
     }
@@ -1158,7 +1204,6 @@ function applyAction(room, userId, action) {
       if (action.targetId === "") {
         attacker.attackTargetId = null;
         attacker.damageAssignment = null;
-        refreshMarkedDamage(game);
         break;
       }
       const opponent = game.players.find((state) => state.userId !== userId);
@@ -1169,10 +1214,24 @@ function applyAction(room, userId, action) {
       const validPlayer = opponent && targetPlayerId === opponent.userId;
       const validPlaneswalker = targetCard && targetCard.controllerId === opponent?.userId &&
         ["battlefield", "combat"].includes(targetCard.zone) && /\bPlaneswalker\b/i.test(targetCard.typeLine || "");
-      if (!validPlayer && !validPlaneswalker) throw new Error("Choose an opposing player or planeswalker as the target.");
+      const validBattle = targetCard && targetCard.defenderId === opponent?.userId &&
+        ["battlefield", "combat"].includes(targetCard.zone) && !targetCard.faceDown && isBattleCard(targetCard);
+      if (!validPlayer && !validPlaneswalker && !validBattle) {
+        throw new Error("Choose an opposing player, planeswalker, or Battle as the target.");
+      }
       attacker.attackTargetId = action.targetId;
       attacker.damageAssignment = null;
-      refreshMarkedDamage(game);
+      break;
+    }
+    case "battle-defender": {
+      const battle = findCard(game, action.gameId);
+      const opponent = game.players.find((state) => state.userId !== userId);
+      if (!battle || battle.ownerId !== userId || !isBattleCard(battle) ||
+        !["hand", "stack"].includes(battle.zone) || typeof action.defenderId !== "string" ||
+        (action.defenderId && action.defenderId !== opponent?.userId)) {
+        throw new Error("Choose an opposing player as the Battle's defender.");
+      }
+      battle.defenderId = action.defenderId || null;
       break;
     }
     case "stack-target": {
@@ -1250,7 +1309,6 @@ function applyAction(room, userId, action) {
       if (previousAttacker && previousAttacker.gameId !== attacker.gameId) previousAttacker.damageAssignment = null;
       blocker.blockedAttackerId = attacker.gameId;
       attacker.damageAssignment = null;
-      refreshMarkedDamage(game);
       break;
     }
     case "combat-unblock": {
@@ -1261,7 +1319,6 @@ function applyAction(room, userId, action) {
       const attacker = findCard(game, blocker.blockedAttackerId);
       if (attacker) attacker.damageAssignment = null;
       blocker.blockedAttackerId = null;
-      refreshMarkedDamage(game);
       break;
     }
     case "combat-damage": {
@@ -1290,12 +1347,38 @@ function applyAction(room, userId, action) {
       }
       if (allocationIds.size !== blockers.length) throw new Error("Assign damage for every blocking creature.");
       if (assignedTotal > currentAttackerPower) throw new Error("Assigned damage cannot exceed the creature's current power.");
-      attacker.damageAssignment = {
-        targetId: attacker.attackTargetId,
-        targetAmount,
-        blockers: allocations.map((allocation) => ({ ...allocation }))
-      };
-      refreshMarkedDamage(game);
+      const targetPlayerId = attacker.attackTargetId.startsWith("player:")
+        ? attacker.attackTargetId.slice("player:".length)
+        : null;
+      const targetPlayer = targetPlayerId ? playerState(room, targetPlayerId) : null;
+      const targetCard = targetPlayerId ? null : findCard(game, attacker.attackTargetId);
+      const opponentId = game.players.find((state) => state.userId !== userId)?.userId;
+      const validPlayerTarget = targetPlayer && targetPlayer.userId !== userId;
+      const validPlaneswalkerTarget = targetCard && targetCard.controllerId !== userId &&
+        ["battlefield", "combat"].includes(targetCard.zone) &&
+        /\bPlaneswalker\b/i.test(targetCard.typeLine || "");
+      const validBattleTarget = targetCard && targetCard.defenderId === opponentId &&
+        ["battlefield", "combat"].includes(targetCard.zone) && !targetCard.faceDown && isBattleCard(targetCard);
+      if (!validPlayerTarget && !validPlaneswalkerTarget && !validBattleTarget) {
+        throw new Error("The combat damage target is no longer valid.");
+      }
+
+      if (validPlayerTarget) targetPlayer.life -= targetAmount;
+      else if (validPlaneswalkerTarget) applyLoyaltyDamage(targetCard, targetAmount);
+      else applyBattleDamage(targetCard, targetAmount);
+
+      for (const allocation of allocations) {
+        const blocker = blockers.find((card) => card.gameId === allocation.gameId);
+        blocker.markedDamage += allocation.amount;
+        const blockerPower = currentPower(blocker);
+        if (blockerPower !== null) attacker.markedDamage += Math.max(0, blockerPower);
+        blocker.zone = "battlefield";
+        blocker.blockedAttackerId = null;
+        blocker.damageAssignment = null;
+      }
+      attacker.zone = "battlefield";
+      attacker.attackTargetId = null;
+      attacker.damageAssignment = null;
       break;
     }
     case "group": {

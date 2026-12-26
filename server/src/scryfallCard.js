@@ -8,6 +8,7 @@ function normalizeScryfallCard(card) {
     power: face.power ?? null,
     toughness: face.toughness ?? null,
     loyalty: face.loyalty ?? null,
+    defense: face.defense ?? null,
     colors: face.colors || []
   }));
 
@@ -30,6 +31,7 @@ function normalizeScryfallCard(card) {
     power: card.power ?? card.card_faces?.[0]?.power ?? null,
     toughness: card.toughness ?? card.card_faces?.[0]?.toughness ?? null,
     loyalty: card.loyalty ?? card.card_faces?.[0]?.loyalty ?? null,
+    defense: card.defense ?? card.card_faces?.[0]?.defense ?? null,
     oracleText: card.oracle_text || faces.map(face => face.oracleText).filter(Boolean).join("\n\n"),
     faces,
     imageUrl: card.image_uris?.normal || faces[0]?.imageUrl || ""

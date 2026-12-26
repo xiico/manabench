@@ -1,4 +1,5 @@
 const Card = require("./models/Card");
+const { normalizeScryfallCard } = require("./scryfallCard");
 
 const cardMetadataFields = [
   "name",
@@ -14,6 +15,7 @@ const cardMetadataFields = [
   "power",
   "toughness",
   "loyalty",
+  "defense",
   "colors",
   "colorIdentity",
   "metadataSource",
@@ -40,6 +42,7 @@ function normalizeCardMetadata(card) {
     power: card.power ?? null,
     toughness: card.toughness ?? null,
     loyalty: card.loyalty ?? null,
+    defense: card.defense ?? null,
     colors: card.colors || [],
     colorIdentity: card.colorIdentity || card.color_identity || [],
     metadataSource: card.metadataSource || "scryfall",
@@ -80,6 +83,30 @@ function publicCardMetadata(card) {
   return Object.fromEntries(cardMetadataFields.map(field => [field, card[field]]));
 }
 
+async function fetchBattleDefense(scryfallId) {
+  let response;
+  let payload;
+  try {
+    response = await fetch(`https://api.scryfall.com/cards/${encodeURIComponent(scryfallId)}`, {
+      headers: { Accept: "application/json", "User-Agent": "ManaBench/1.0" },
+      signal: AbortSignal.timeout(10000)
+    });
+    payload = await response.json();
+  } catch (error) {
+    throw new Error(`Could not retrieve Battle defense from Scryfall for ${scryfallId}: ${error.message}`);
+  }
+  if (!response.ok) {
+    throw new Error(`Could not retrieve Battle defense from Scryfall for ${scryfallId}: ${payload.details || response.statusText}`);
+  }
+
+  const refreshed = normalizeScryfallCard(payload);
+  if (!/\bBattle\b/i.test(refreshed.type_line) || !/^\d+$/.test(String(refreshed.defense ?? ""))) {
+    throw new Error(`Scryfall did not return a numeric defense value for Battle ${scryfallId}.`);
+  }
+  await upsertCardMetadata({ ...refreshed, scryfallId, metadataSource: "scryfall" });
+  return refreshed.defense;
+}
+
 async function hydrateDeckCards(deck) {
   const source = typeof deck.toObject === "function" ? deck.toObject() : deck;
   const entries = (source.cards || []).map(card => ({
@@ -90,6 +117,12 @@ async function hydrateDeckCards(deck) {
   const ids = [...new Set(entries.map(card => card.scryfallId).filter(Boolean))];
   const storedCards = ids.length ? await Card.find({ scryfallId: { $in: ids } }).lean() : [];
   const cardsById = new Map(storedCards.map(card => [card.scryfallId, card]));
+  for (const card of storedCards) {
+    if (/\bBattle\b/i.test(card.typeLine || "") && !/^\d+$/.test(String(card.defense ?? ""))) {
+      const defense = await fetchBattleDefense(card.scryfallId);
+      cardsById.set(card.scryfallId, { ...card, defense });
+    }
+  }
 
   return {
     ...source,

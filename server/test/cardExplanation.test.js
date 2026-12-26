@@ -23,6 +23,7 @@ const card = {
   power: "3",
   toughness: "1",
   loyalty: null,
+  defense: null,
   oracleText: "Trample",
   faces: [],
   faceIndex: 0
@@ -148,6 +149,7 @@ test("card explanations send relevant metadata to the configured OpenAI model", 
     power: "3",
     toughness: "1",
     loyalty: null,
+    defense: null,
     oracleText: "Trample",
     faces: [],
     faceIndex: 0

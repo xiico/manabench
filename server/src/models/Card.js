@@ -10,6 +10,7 @@ const cardFaceSchema = new mongoose.Schema(
     power: { type: String, default: null, maxlength: 20 },
     toughness: { type: String, default: null, maxlength: 20 },
     loyalty: { type: String, default: null, maxlength: 20 },
+    defense: { type: String, default: null, maxlength: 20 },
     colors: { type: [String], default: [] }
   },
   { _id: false }
@@ -31,6 +32,7 @@ const cardSchema = new mongoose.Schema(
     power: { type: String, default: null, maxlength: 20 },
     toughness: { type: String, default: null, maxlength: 20 },
     loyalty: { type: String, default: null, maxlength: 20 },
+    defense: { type: String, default: null, maxlength: 20 },
     colors: { type: [String], default: [] },
     colorIdentity: { type: [String], default: [] },
     metadataSource: { type: String, default: "" },

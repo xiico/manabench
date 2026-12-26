@@ -209,6 +209,7 @@ test("card print lookup requires ownership and returns normalized print details"
     power: null,
     toughness: null,
     loyalty: null,
+    defense: null,
     oracleText: "",
     faces: [],
     imageUrl: "https://cards.example/bolt.jpg",

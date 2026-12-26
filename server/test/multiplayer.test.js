@@ -746,6 +746,7 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
   room.game.flow.priorityPlayerId = activePlayerId;
 
   const playersBefore = room.game.players.map((player) => player.life);
+  const defenderLifeBefore = room.game.players.find((player) => player.userId === defenderId).life;
   assert.throws(() => applyAction(room, activePlayerId, {
     type: "combat-damage",
     gameId: attacker.gameId,
@@ -768,10 +769,17 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
   assert.equal(firstBlocker.markedDamage, 3);
   assert.equal(secondBlocker.markedDamage, 3);
   assert.equal(attacker.markedDamage, 4);
-  assert.equal(attacker.damageAssignment.targetAmount, 2);
-  assert.deepEqual(room.game.players.map((player) => player.life), playersBefore);
+  assert.equal(attacker.damageAssignment, null);
+  assert.equal(attacker.zone, "battlefield");
+  assert.equal(firstBlocker.zone, "battlefield");
+  assert.equal(secondBlocker.zone, "battlefield");
+  assert.equal(room.game.players.find((player) => player.userId === defenderId).life, defenderLifeBefore - 2);
+  assert.equal(secondAttacker.zone, "combat");
+  assert.deepEqual(room.game.players.map((player) => player.life), playersBefore.map((lifeTotal, index) =>
+    room.game.players[index].userId === defenderId ? lifeTotal - 2 : lifeTotal
+  ));
   const publicAttacker = publicState(room, defenderId).game.cards.find((card) => card.gameId === attacker.gameId);
-  assert.equal(publicAttacker.damageAssignment.targetAmount, 2);
+  assert.equal(publicAttacker.damageAssignment, null);
   assert.equal(publicAttacker.markedDamage, 4);
 
   applyAction(room, activePlayerId, {
@@ -785,7 +793,8 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
     targetAmount: 3,
     blockers: []
   });
-  assert.equal(secondAttacker.damageAssignment.targetAmount, 3);
+  assert.equal(secondAttacker.damageAssignment, null);
+  assert.equal(secondAttacker.zone, "battlefield");
 
   applyAction(room, activePlayerId, { type: "poison", playerId: defenderId, amount: 1 });
   assert.equal(publicState(room, activePlayerId).players.find((player) => player.id === defenderId).poison, 1);
@@ -808,6 +817,137 @@ test("combat blocking, damage assignment, custom stat counters, and end-turn cle
   assert.equal(firstBlocker.blockedAttackerId, null);
   assert.equal(attacker.damageAssignment, null);
   assert.equal(secondAttacker.damageAssignment, null);
+});
+
+test("combat damage reduces planeswalker loyalty and removes only that combat group", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  const activePlayerId = room.game.flow.activePlayerId;
+  const defenderId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  const attacker = room.game.cards.find((card) => card.ownerId === activePlayerId);
+  const remainingAttacker = room.game.cards.find((card) => card.ownerId === activePlayerId && card !== attacker);
+  const blocker = room.game.cards.find((card) => card.ownerId === defenderId);
+  const planeswalker = room.game.cards.find((card) => card.ownerId === defenderId && card !== blocker);
+
+  Object.assign(attacker, { zone: "combat", controllerId: activePlayerId, typeLine: "Creature", power: "5", toughness: "5" });
+  Object.assign(remainingAttacker, { zone: "combat", controllerId: activePlayerId, typeLine: "Creature", power: "4", toughness: "4" });
+  Object.assign(blocker, { zone: "combat", controllerId: defenderId, typeLine: "Creature", power: "2", toughness: "2" });
+  Object.assign(planeswalker, { zone: "battlefield", controllerId: defenderId, typeLine: "Planeswalker", loyalty: "5", counters: [] });
+
+  applyAction(room, activePlayerId, { type: "combat-target", gameId: attacker.gameId, targetId: planeswalker.gameId });
+  room.game.flow.priorityPlayerId = defenderId;
+  applyAction(room, defenderId, { type: "combat-block", gameId: blocker.gameId, attackerId: attacker.gameId });
+  room.game.flow.priorityPlayerId = activePlayerId;
+  applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: attacker.gameId,
+    targetAmount: 2,
+    blockers: [{ gameId: blocker.gameId, amount: 3 }]
+  });
+
+  assert.equal(planeswalker.counters.find((counter) => counter.name === "Loyalty").count, 3);
+  assert.equal(attacker.zone, "battlefield");
+  assert.equal(blocker.zone, "battlefield");
+  assert.equal(attacker.markedDamage, 2);
+  assert.equal(blocker.markedDamage, 3);
+  assert.equal(remainingAttacker.zone, "combat");
+  assert.notEqual(attacker.zone, "graveyard");
+  assert.notEqual(blocker.zone, "graveyard");
+});
+
+test("combat damage reduces Battle defense counters without moving the Battle", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  const activePlayerId = room.game.flow.activePlayerId;
+  const defenderId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  const attacker = room.game.cards.find((card) => card.ownerId === activePlayerId);
+  const remainingAttacker = room.game.cards.find((card) => card.ownerId === activePlayerId && card !== attacker);
+  const blocker = room.game.cards.find((card) => card.ownerId === defenderId);
+  const battle = {
+    gameId: "battle-under-test",
+    ownerId: activePlayerId,
+    controllerId: activePlayerId,
+    zone: "battlefield",
+    typeLine: "Battle — Siege",
+    defense: "5",
+    defenderId,
+    counters: [{ name: "Defense", kind: "standard", count: 5 }],
+    markedDamage: 0,
+    faceDown: false
+  };
+  room.game.cards.push(battle);
+
+  Object.assign(attacker, { zone: "combat", controllerId: activePlayerId, typeLine: "Creature", power: "5", toughness: "5" });
+  Object.assign(remainingAttacker, { zone: "combat", controllerId: activePlayerId, typeLine: "Creature", power: "4", toughness: "4" });
+  Object.assign(blocker, { zone: "combat", controllerId: defenderId, typeLine: "Creature", power: "2", toughness: "2" });
+  room.game.flow.priorityPlayerId = activePlayerId;
+  applyAction(room, activePlayerId, { type: "combat-target", gameId: attacker.gameId, targetId: battle.gameId });
+  room.game.flow.priorityPlayerId = defenderId;
+  applyAction(room, defenderId, { type: "combat-block", gameId: blocker.gameId, attackerId: attacker.gameId });
+  room.game.flow.priorityPlayerId = activePlayerId;
+  applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: attacker.gameId,
+    targetAmount: 2,
+    blockers: [{ gameId: blocker.gameId, amount: 3 }]
+  });
+
+  assert.equal(battle.counters.find((counter) => counter.name === "Defense").count, 3);
+  assert.equal(battle.zone, "battlefield");
+  assert.equal(attacker.zone, "battlefield");
+  assert.equal(blocker.zone, "battlefield");
+  assert.equal(remainingAttacker.zone, "combat");
+
+  applyAction(room, activePlayerId, {
+    type: "combat-target",
+    gameId: remainingAttacker.gameId,
+    targetId: battle.gameId
+  });
+  applyAction(room, activePlayerId, {
+    type: "combat-damage",
+    gameId: remainingAttacker.gameId,
+    targetAmount: 3,
+    blockers: []
+  });
+  assert.equal(battle.counters.find((counter) => counter.name === "Defense").count, 0);
+  assert.equal(battle.zone, "battlefield");
+  assert.equal(remainingAttacker.zone, "battlefield");
+});
+
+test("casting a Battle requires and preserves its selected defender", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  const activePlayerId = room.game.flow.activePlayerId;
+  const defenderId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  const battle = room.game.cards.find((card) => card.ownerId === activePlayerId);
+  battle.zone = "hand";
+  battle.typeLine = "Battle — Siege";
+  battle.defense = "5";
+  room.game.players.find((player) => player.userId === activePlayerId).library =
+    room.game.players.find((player) => player.userId === activePlayerId).library.filter((gameId) => gameId !== battle.gameId);
+
+  room.game.flow.priorityPlayerId = activePlayerId;
+  assert.throws(() => applyAction(room, activePlayerId, {
+    type: "move",
+    gameId: battle.gameId,
+    zone: "stack"
+  }), /Choose a defender/);
+  applyAction(room, activePlayerId, {
+    type: "battle-defender",
+    gameId: battle.gameId,
+    defenderId
+  });
+  applyAction(room, activePlayerId, { type: "move", gameId: battle.gameId, zone: "stack" });
+  assert.equal(battle.defenderId, defenderId);
+
+  applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  applyAction(room, defenderId, { type: "flow-pass-priority" });
+  assert.equal(battle.zone, "battlefield");
+  assert.equal(battle.defenderId, defenderId);
+  assert.equal(battle.counters.find((counter) => counter.name === "Defense").count, 5);
 });
 
 test("deathtouch attackers can assign one damage to each blocker", () => {
@@ -1010,6 +1150,12 @@ test("Power and Toughness counters replace base stats in live combat", () => {
   });
 
   assert.equal(creature.counters.find((counter) => counter.name === "Power").count, 4);
+  creature.zone = "combat";
+  applyAction(room, activePlayerId, {
+    type: "combat-target",
+    gameId: creature.gameId,
+    targetId: `player:${opponentId}`
+  });
   assert.throws(() => applyAction(room, activePlayerId, {
     type: "combat-damage",
     gameId: creature.gameId,
@@ -1022,6 +1168,11 @@ test("Power and Toughness counters replace base stats in live combat", () => {
   }
   applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "+1/+1", amount: -1 });
   applyAction(room, activePlayerId, { type: "counter", gameId: creature.gameId, name: "Toughness", amount: 1 });
+  applyAction(room, activePlayerId, {
+    type: "combat-target",
+    gameId: creature.gameId,
+    targetId: `player:${opponentId}`
+  });
   assert.throws(() => applyAction(room, activePlayerId, {
     type: "combat-damage",
     gameId: creature.gameId,

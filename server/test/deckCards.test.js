@@ -17,6 +17,7 @@ test("deck card entries store references and deck-specific fields only", () => {
   }
   assert.equal(Card.schema.path("scryfallId").options.unique, true);
   assert.ok(Card.schema.path("oracleText"));
+  assert.ok(Card.schema.path("defense"));
   assert.ok(Card.schema.path("rulesExplanation"));
 });
 
@@ -44,7 +45,7 @@ test("Scryfall metadata ingestion inserts one shared card record per Scryfall ID
 
   await insertMissingCardMetadata([
     { scryfallId: "shared-card", name: "Card", typeLine: "Creature" },
-    { scryfallId: "shared-card", name: "Updated card name", typeLine: "Creature" },
+    { scryfallId: "shared-card", name: "Updated card name", typeLine: "Creature", defense: "4" },
     { scryfallId: "missing-name" }
   ]);
 
@@ -65,12 +66,42 @@ test("Scryfall metadata ingestion inserts one shared card record per Scryfall ID
     power: null,
     toughness: null,
     loyalty: null,
+    defense: "4",
     colors: [],
     colorIdentity: [],
     metadataSource: "scryfall",
     oracleText: "",
     faces: []
   });
+});
+
+test("deck hydration fetches and stores missing Battle defense from Scryfall", async t => {
+  const scryfallId = "battle-card-id";
+  let savedCard;
+  t.mock.method(Card, "find", () => ({ lean: async () => [{
+    scryfallId,
+    name: "Siege",
+    typeLine: "Battle — Siege",
+    defense: null
+  }] }));
+  t.mock.method(Card, "findOneAndUpdate", (_filter, update) => {
+    savedCard = update.$set;
+    return { lean: async () => savedCard };
+  });
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.equal(String(url), `https://api.scryfall.com/cards/${scryfallId}`);
+    return new Response(JSON.stringify({
+      id: scryfallId,
+      name: "Siege",
+      type_line: "Battle — Siege",
+      defense: "5"
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+
+  const deck = await hydrateDeckCards({ cards: [{ scryfallId, quantity: 1 }] });
+
+  assert.equal(deck.cards[0].defense, "5");
+  assert.equal(savedCard.defense, "5");
 });
 
 test("refreshing a deck card stores Scryfall metadata in the shared cards collection", async t => {
@@ -148,6 +179,7 @@ test("refreshing a deck card stores Scryfall metadata in the shared cards collec
     power: null,
     toughness: null,
     loyalty: null,
+    defense: null,
     colors: [],
     colorIdentity: [],
     metadataSource: "scryfall",

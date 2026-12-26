@@ -84,3 +84,14 @@ test("normalizes face-level data when the card has multiple faces", () => {
   assert.equal(card.faces[0].loyalty, "1");
   assert.deepEqual(card.faces[0].colors, ["G"]);
 });
+
+test("normalizes Battle defense from Scryfall", () => {
+  const card = normalizeScryfallCard({
+    id: "battle-id",
+    name: "Test Siege",
+    type_line: "Battle — Siege",
+    defense: "5"
+  });
+
+  assert.equal(card.defense, "5");
+});
