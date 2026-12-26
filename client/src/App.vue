@@ -280,6 +280,7 @@ async function explainPreviewCard() {
     const { explanation } = await explainCardRules({
       scryfallId: card.scryfallId || card.id,
       name: card.name,
+      imageUrl: card.imageUrl || "",
       manaCost: card.manaCost ?? card.mana_cost ?? "",
       manaValue: card.manaValue ?? card.mana_value ?? null,
       colors: card.colors || [],

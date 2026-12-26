@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const express = require("express");
+const Card = require("../src/models/Card");
 const cardsRouter = require("../src/routes/cards");
 
 async function postToCardCollection(t, payload) {
@@ -46,6 +47,8 @@ test("card collection rejects invalid name lists", async t => {
 
 test("card collection batches Scryfall name lookups and normalizes results", async t => {
   const requestedBatches = [];
+  let storedCards;
+  t.mock.method(Card, "bulkWrite", async operations => { storedCards = operations; });
   t.mock.method(globalThis, "fetch", async (_url, options) => {
     const { identifiers } = JSON.parse(options.body);
     requestedBatches.push(identifiers);
@@ -70,6 +73,45 @@ test("card collection batches Scryfall name lookups and normalizes results", asy
   assert.equal(response.body.data.length, 76);
   assert.equal(response.body.data[0].name, "Emrakul, the Aeons Torn");
   assert.equal(response.body.data[0].type_line, "Creature");
+  assert.equal(storedCards.length, 76);
+  assert.equal(storedCards[0].updateOne.filter.scryfallId, "1-0");
+  assert.equal(storedCards[0].updateOne.update.$setOnInsert.name, "Emrakul, the Aeons Torn");
+});
+
+test("card search stores normalized Scryfall metadata in the cards collection", async t => {
+  let storedCards;
+  t.mock.method(Card, "bulkWrite", async operations => { storedCards = operations; });
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+    data: [{
+      id: "scryfall-card-id",
+      name: "Search Result",
+      type_line: "Creature",
+      oracle_text: "Rules text",
+      image_uris: { normal: "https://cards.example/card.jpg" }
+    }]
+  }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+  const app = express();
+  app.use("/api/cards", cardsRouter);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise((resolve, reject) => {
+    server.once("listening", resolve);
+    server.once("error", reject);
+  });
+  const response = await new Promise((resolve, reject) => {
+    http.get(`http://127.0.0.1:${server.address().port}/api/cards/search?q=search`, incoming => {
+      let body = "";
+      incoming.setEncoding("utf8");
+      incoming.on("data", chunk => { body += chunk; });
+      incoming.on("end", () => resolve({ status: incoming.statusCode, body: JSON.parse(body) }));
+    }).on("error", reject);
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data[0].name, "Search Result");
+  assert.equal(storedCards[0].updateOne.filter.scryfallId, "scryfall-card-id");
+  assert.equal(storedCards[0].updateOne.update.$setOnInsert.oracleText, "Rules text");
 });
 
 test("card collection rate-limits repeated imports with a retry delay", async t => {

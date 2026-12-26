@@ -3,6 +3,7 @@ const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const Deck = require("./models/Deck");
 const User = require("./models/User");
+const { hydrateDeckCards } = require("./deckCards");
 const { jwtSecret } = require("./middleware/requireAuth");
 
 const rooms = new Map();
@@ -115,6 +116,11 @@ function shuffle(cards) {
   for (let index = cards.length - 1; index > 0; index -= 1) {
     const swapIndex = randomInt(index + 1);
     [cards[index], cards[swapIndex]] = [cards[swapIndex], cards[index]];
+  }
+
+  async function loadPlayerDeck(deckId, userId) {
+    const deck = await Deck.findOne({ _id: deckId, ownerId: userId }).lean();
+    return deck ? hydrateDeckCards(deck) : null;
   }
 }
 
@@ -1466,7 +1472,7 @@ function attachMultiplayer(io) {
         }
         pendingRoomUsers.add(currentPlayer.userId);
         reserved = true;
-        const deck = await Deck.findOne({ _id: deckId, ownerId: currentPlayer.userId }).lean();
+        const deck = await loadPlayerDeck(deckId, currentPlayer.userId);
         if (!deck) throw new MultiplayerError("Choose one of your saved decks.");
         let code;
         do {
@@ -1547,7 +1553,7 @@ function attachMultiplayer(io) {
         if (!room || !player) throw new MultiplayerError("You are not in that game.");
         if (room.game) throw new MultiplayerError("Decks cannot be changed after the game starts.");
         if (!mongoose.isValidObjectId(deckId)) throw new MultiplayerError("Choose one of your saved decks.");
-        const deck = await Deck.findOne({ _id: deckId, ownerId: currentPlayer.userId }).lean();
+        const deck = await loadPlayerDeck(deckId, currentPlayer.userId);
         if (!deck) throw new MultiplayerError("Choose one of your saved decks.");
         if (room.game) throw new MultiplayerError("Decks cannot be changed after the game starts.");
         player.deck = deck;

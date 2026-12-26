@@ -98,6 +98,10 @@ function cardNeedsMetadata(card) {
     (isCreature(card) && (typeof card.power !== "string" || typeof card.toughness !== "string"));
 }
 
+function cardName(card) {
+  return card.name || `Unknown card (${card.scryfallId})`;
+}
+
 function curveValue(label) {
   return label === "6+" ? 6 : Number(label);
 }
@@ -143,7 +147,7 @@ async function refreshMetadata(card) {
     const cardIndex = deck.value.cards.findIndex((item) => item.scryfallId === card.scryfallId);
     if (cardIndex >= 0) deck.value.cards.splice(cardIndex, 1, refreshedCard);
   } catch (caught) {
-    refreshError.value = `Couldn't fetch ${card.name} from Scryfall: ${caught.message}`;
+    refreshError.value = `Couldn't fetch ${cardName(card)} from Scryfall: ${caught.message}`;
     refreshErrorCardId.value = card.scryfallId;
   } finally {
     refreshingCardId.value = "";
@@ -165,10 +169,10 @@ async function refreshAllMissingMetadata() {
       const refreshedCard = await refreshCardFromScryfall(props.deckId, card.scryfallId);
       const cardIndex = deck.value.cards.findIndex((item) => item.scryfallId === card.scryfallId);
       if (cardIndex >= 0) deck.value.cards.splice(cardIndex, 1, refreshedCard);
-      if (cardNeedsMetadata(refreshedCard)) failures.push(`${card.name}: Scryfall data is still incomplete`);
+      if (cardNeedsMetadata(refreshedCard)) failures.push(`${cardName(card)}: Scryfall data is still incomplete`);
       else updatedCount += 1;
     } catch (caught) {
-      failures.push(`${card.name}: ${caught.message}`);
+      failures.push(`${cardName(card)}: ${caught.message}`);
     }
     if (index < incompleteCards.length - 1) {
       await new Promise(resolve => window.setTimeout(resolve, 100));
@@ -283,12 +287,12 @@ async function refreshAllMissingMetadata() {
                     v-if="card.imageUrl"
                     class="shared-card-image-button"
                     type="button"
-                    :aria-label="`Enlarge image of ${card.name}`"
+                    :aria-label="`Enlarge image of ${cardName(card)}`"
                     @click="showCardImage(card)"
                   >
                     <img :src="card.imageUrl" alt="" loading="lazy" />
                   </button>
-                  <span class="shared-card-name"><strong>{{ card.name }}</strong><small>{{ card.typeLine || "Card type unavailable" }}</small></span>
+                  <span class="shared-card-name"><strong>{{ cardName(card) }}</strong><small>{{ card.typeLine || "Card type unavailable" }}</small></span>
                   <span class="shared-card-cost">{{ card.manaCost || (isLand(card) ? "—" : "Cost unknown") }}</span>
                   <span v-if="card.isCommander" class="commander-badge">C</span>
                   <button

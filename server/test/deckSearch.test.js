@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const express = require("express");
 const Deck = require("../src/models/Deck");
+const Card = require("../src/models/Card");
 const User = require("../src/models/User");
 const decksRouter = require("../src/routes/decks");
 
@@ -90,8 +91,8 @@ test("deck search returns commander images or the first available card image", a
       ownerId: "owner-id",
       updatedAt: "2026-01-01",
       cards: [
-        { name: "First card", imageUrl: "first.jpg", isCommander: false },
-        { name: "Commander", imageUrl: "commander.jpg", isCommander: true }
+        { scryfallId: "first-card", isCommander: false },
+        { scryfallId: "commander", isCommander: true }
       ]
     },
     {
@@ -100,14 +101,21 @@ test("deck search returns commander images or the first available card image", a
       ownerId: "owner-id",
       updatedAt: "2026-01-02",
       cards: [
-        { name: "No image", imageUrl: "", isCommander: false },
-        { name: "First image", imageUrl: "card.jpg", isCommander: false }
+        { scryfallId: "no-image", isCommander: false },
+        { scryfallId: "first-image", isCommander: false }
       ]
     }
   ];
   const deckQuery = { select() { return this; }, sort() { return this; }, limit() { return this; }, lean: async () => results };
   const userQuery = { select() { return this; }, lean: async () => [{ _id: { toString: () => "owner-id" }, username: "Builder" }] };
+  const cardQuery = { select() { return this; }, lean: async () => [
+    { scryfallId: "first-card", name: "First card", imageUrl: "first.jpg" },
+    { scryfallId: "commander", name: "Commander", imageUrl: "commander.jpg" },
+    { scryfallId: "no-image", name: "No image", imageUrl: "" },
+    { scryfallId: "first-image", name: "First image", imageUrl: "card.jpg" }
+  ] };
   t.mock.method(Deck, "find", () => deckQuery);
+  t.mock.method(Card, "find", () => cardQuery);
   t.mock.method(User, "find", () => userQuery);
 
   const response = await searchDecks(t);
@@ -152,6 +160,7 @@ test("deck deletion returns not found for invalid or unowned decks", async t => 
 test("card print lookup requires ownership and returns normalized print details", async t => {
   const scryfallId = "11111111-1111-4111-8111-111111111111";
   const deck = { cards: [{ scryfallId }] };
+  t.mock.method(Card, "bulkWrite", async () => ({}));
   t.mock.method(Deck, "findOne", filter => {
     assert.deepEqual(filter, { _id: "aaaaaaaaaaaaaaaaaaaaaaaa", ownerId: "owner-id" });
     return { lean: async () => deck };

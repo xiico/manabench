@@ -2,6 +2,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const Deck = require("../models/Deck");
 const User = require("../models/User");
+const { hydrateDeckCards } = require("../deckCards");
 
 const router = express.Router();
 
@@ -84,9 +85,10 @@ router.get("/:playerId/decks/:deckId", async (req, res, next) => {
     const deck = await Deck.findOne({
       _id: req.params.deckId,
       ownerId: req.params.playerId
-    }).select("name cards").lean();
+    }).select("name cards.scryfallId cards.quantity cards.isCommander").lean();
     if (!deck) return res.status(404).json({ error: "Deck not found." });
-    return res.json({ id: deck._id.toString(), name: deck.name, cards: deck.cards });
+    const hydratedDeck = await hydrateDeckCards(deck);
+    return res.json({ id: deck._id.toString(), name: deck.name, cards: hydratedDeck.cards });
   } catch (error) {
     return next(error);
   }

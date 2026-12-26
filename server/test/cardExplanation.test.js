@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const express = require("express");
 const jwt = require("jsonwebtoken");
+const Card = require("../src/models/Card");
 const cardsRouter = require("../src/routes/cards");
 const { jwtSecret } = require("../src/middleware/requireAuth");
 
@@ -63,6 +64,13 @@ function userToken() {
   return jwt.sign({ sub: "test-user" }, jwtSecret, { expiresIn: "1h" });
 }
 
+function mockCardCache(t, readCachedCard = async () => null) {
+  t.mock.method(Card, "findOne", () => ({
+    select() { return this; },
+    lean: readCachedCard
+  }));
+}
+
 test("card explanations require an authenticated session", async t => {
   const response = await postExplanation(t);
 
@@ -83,7 +91,14 @@ test("card explanations send relevant metadata to the configured OpenAI model", 
   process.env.OPENAI_MODEL = "test-model";
 
   let apiRequest;
+  let savedCard;
   let usageLog;
+  mockCardCache(t, async () => ({ ...card, imageUrl: "", metadataSource: "scryfall" }));
+  t.mock.method(Card, "updateOne", (filter, update) => {
+    assert.deepEqual(filter, { scryfallId: card.scryfallId });
+    savedCard = update.$set;
+    return Promise.resolve({ matchedCount: 1 });
+  });
   t.mock.method(console, "info", (...args) => { usageLog = args; });
   t.mock.method(globalThis, "fetch", async (url, options) => {
     apiRequest = { url, options, body: JSON.parse(options.body) };
@@ -137,6 +152,84 @@ test("card explanations send relevant metadata to the configured OpenAI model", 
     faces: [],
     faceIndex: 0
   });
+  assert.equal(savedCard.rulesExplanation, response.body.explanation);
+  assert.ok(savedCard.rulesExplanationCacheKey);
+  assert.equal(savedCard.oracleText, undefined);
+});
+
+test("card explanations reuse a matching cached explanation", async t => {
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const previousModel = process.env.OPENAI_MODEL;
+  t.after(() => {
+    if (previousApiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousApiKey;
+    if (previousModel === undefined) delete process.env.OPENAI_MODEL;
+    else process.env.OPENAI_MODEL = previousModel;
+  });
+  process.env.OPENAI_API_KEY = "test-api-key";
+  process.env.OPENAI_MODEL = "test-model";
+
+  let storedCard = { ...card, imageUrl: "", metadataSource: "scryfall" };
+  let apiCalls = 0;
+  mockCardCache(t, async () => storedCard);
+  t.mock.method(Card, "updateOne", (_filter, update) => {
+    storedCard = { ...storedCard, ...update.$set };
+    return Promise.resolve({ matchedCount: 1 });
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    apiCalls += 1;
+    return new Response(JSON.stringify({ output_text: "Cached rules explanation." }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+  });
+
+  const generated = await postExplanation(t, { token: userToken() });
+  const cached = await postExplanation(t, { token: userToken() });
+
+  assert.equal(generated.status, 200);
+  assert.equal(cached.status, 200);
+  assert.deepEqual(cached.body, { explanation: "Cached rules explanation." });
+  assert.equal(apiCalls, 1);
+});
+
+test("card explanations use stored metadata instead of client-supplied card details", async t => {
+  const previousApiKey = process.env.OPENAI_API_KEY;
+  const previousModel = process.env.OPENAI_MODEL;
+  t.after(() => {
+    if (previousApiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousApiKey;
+    if (previousModel === undefined) delete process.env.OPENAI_MODEL;
+    else process.env.OPENAI_MODEL = previousModel;
+  });
+  process.env.OPENAI_API_KEY = "test-api-key";
+  process.env.OPENAI_MODEL = "test-model";
+
+  mockCardCache(t, async () => ({
+    ...card,
+    name: "Stored Creature",
+    oracleText: "Stored Oracle text",
+    imageUrl: "",
+    metadataSource: "scryfall"
+  }));
+  let prompt;
+  t.mock.method(Card, "updateOne", async () => ({ matchedCount: 1 }));
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    prompt = JSON.parse(JSON.parse(options.body).input);
+    return new Response(JSON.stringify({ output_text: "Explanation." }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+  });
+
+  const response = await postExplanation(t, {
+    body: { card: { ...card, name: "Forged Creature", oracleText: "Forged text" } },
+    token: userToken()
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(prompt.name, "Stored Creature");
+  assert.equal(prompt.oracleText, "Stored Oracle text");
 });
 
 test("card explanation logs OpenAI diagnostics when a successful response has no text", async t => {
@@ -153,6 +246,7 @@ test("card explanation logs OpenAI diagnostics when a successful response has no
 
   const logs = [];
   let usageLog;
+  mockCardCache(t);
   t.mock.method(console, "error", (...args) => logs.push(args));
   t.mock.method(console, "info", (...args) => { usageLog = args; });
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
@@ -210,6 +304,7 @@ test("card explanation logs OpenAI API error details", async t => {
   process.env.OPENAI_MODEL = "test-model";
 
   const logs = [];
+  mockCardCache(t);
   t.mock.method(console, "error", (...args) => logs.push(args));
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
     error: { message: "The model is not available.", type: "invalid_request_error", code: "model_not_found", param: "model" }
