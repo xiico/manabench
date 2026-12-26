@@ -117,11 +117,11 @@ function shuffle(cards) {
     const swapIndex = randomInt(index + 1);
     [cards[index], cards[swapIndex]] = [cards[swapIndex], cards[index]];
   }
+}
 
-  async function loadPlayerDeck(deckId, userId) {
-    const deck = await Deck.findOne({ _id: deckId, ownerId: userId }).lean();
-    return deck ? hydrateDeckCards(deck) : null;
-  }
+async function loadPlayerDeck(deckId, userId) {
+  const deck = await Deck.findOne({ _id: deckId, ownerId: userId }).lean();
+  return deck ? hydrateDeckCards(deck) : null;
 }
 
 function makeCard(card, ownerId, zone) {
