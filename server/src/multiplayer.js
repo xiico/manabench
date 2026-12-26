@@ -321,7 +321,6 @@ function expirePriorityWindow(room, now = Date.now()) {
   if (room.pendingUndo || !flow?.priorityDeadlineAt || flow.priorityDeadlineAt > now ||
     (!hasStackPriority && !flowSteps[flow.stepIndex].hasPriority) ||
     (!hasStackPriority && flow.priorityPlayerId === flow.activePlayerId && !flow.stackResolutionReadyId) ||
-    (hasStackPriority && isEnchantment(hasStackPriority) && !hasStackPriority.stackTargetId) ||
     room.status !== "ready") {
     return false;
   }
@@ -848,10 +847,6 @@ function applyAction(room, userId, action) {
         throw new Error("Resolve all spells before passing phase priority.");
       }
       if (game.flow.priorityKind === "stack" && topStackCard(game)) {
-        const top = topStackCard(game);
-        if (isEnchantment(top) && !top.stackTargetId) {
-          throw new Error("Choose a target for the enchantment before passing priority.");
-        }
         passStackPriority(game, userId);
       } else if (userId === game.flow.activePlayerId) {
         const opponent = game.players.find((playerState) => playerState.userId !== userId);
@@ -1081,10 +1076,6 @@ function applyAction(room, userId, action) {
         if (destination === "stack" && isLandCard(member)) {
           throw new Error("Lands cannot be put on the stack.");
         }
-        if (member.zone === "stack" && destination === "battlefield" &&
-          isEnchantment(member) && !member.stackTargetId) {
-          throw new Error("Choose a target for the enchantment before moving it to the battlefield.");
-        }
       }
       if (isAttachedCard) {
         card.groupId = null;
@@ -1241,9 +1232,6 @@ function applyAction(room, userId, action) {
         throw new Error("Only your spell on the stack can choose a target.");
       }
       if (action.targetId === "") {
-        if (isEnchantment(stackCard)) {
-          throw new Error("An enchantment on the stack must have a target.");
-        }
         stackCard.stackTargetId = null;
         break;
       }

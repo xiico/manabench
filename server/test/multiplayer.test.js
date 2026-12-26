@@ -1059,7 +1059,24 @@ test("a spell on the stack can target either player or a face-up permanent", () 
   assert.equal(stackCard.stackTargetId, null);
 });
 
-test("enchantments require a target and keep it after resolving", () => {
+test("enchantments can resolve without a target", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  const enchantment = room.game.cards.find((card) => card.ownerId === "alpha");
+  enchantment.typeLine = "Enchantment";
+  applyAction(room, "alpha", { type: "move", gameId: enchantment.gameId, zone: "stack" });
+
+  applyAction(room, "alpha", { type: "stack-target", gameId: enchantment.gameId, targetId: "" });
+  assert.equal(expirePriorityWindow(room, room.game.flow.priorityDeadlineAt), true);
+  assert.equal(expirePriorityWindow(room, room.game.flow.priorityDeadlineAt), true);
+  assert.equal(enchantment.zone, "battlefield");
+  assert.equal(enchantment.stackTargetId, null);
+});
+
+test("an enchantment keeps its chosen target after resolving", () => {
   const room = createRoom();
   startReadyGame(room);
   room.game.flow.started = true;
@@ -1071,15 +1088,6 @@ test("enchantments require a target and keep it after resolving", () => {
   permanent.typeLine = "Creature";
   permanent.zone = "battlefield";
   applyAction(room, "alpha", { type: "move", gameId: enchantment.gameId, zone: "stack" });
-
-  assert.throws(() => applyAction(room, "alpha", { type: "flow-pass-priority" }), /target/);
-  assert.equal(expirePriorityWindow(room, room.game.flow.priorityDeadlineAt), false);
-  assert.throws(() => applyAction(room, "alpha", {
-    type: "move",
-    gameId: enchantment.gameId,
-    zone: "battlefield"
-  }), /Choose a target/);
-
   applyAction(room, "alpha", {
     type: "stack-target",
     gameId: enchantment.gameId,

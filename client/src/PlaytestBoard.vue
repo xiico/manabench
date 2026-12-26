@@ -1773,7 +1773,6 @@ function setStackTarget(card, targetId) {
     submitLiveAction({ type: "stack-target", gameId: card.gameId, targetId });
     return;
   }
-  if (!targetId && isEnchantment(card)) return;
   card.stackTargetId = targetId || null;
 }
 
@@ -2126,10 +2125,6 @@ function moveCard(card, zone, position = null) {
   }
   if (zone === "battlefield" && card.zone === "stack" && isBattleCard(card) && !card.defenderId) {
     combatError.value = "Choose a defender for this Battle before it resolves.";
-    return;
-  }
-  if (card.zone === "stack" && zone === "battlefield" && isEnchantment(card) && !card.stackTargetId) {
-    combatError.value = "Choose a target for the enchantment before moving it to the battlefield.";
     return;
   }
   if (!canMoveCardToZone(card, zone)) {
@@ -3143,11 +3138,10 @@ function changeFormat(nextFormat) {
                 v-if="!card.isAbility"
                 :id="`stack-target-${card.gameId}`"
                 :value="card.stackTargetId || ''"
-                :required="isEnchantment(card)"
                 :disabled="!canUseLiveGameActions || (isLiveGame && card.owner !== 'local')"
                 @change="setStackTarget(card, $event.target.value); closeCardActionMenu($event)"
               >
-                <option value="" :disabled="isEnchantment(card)">Choose a target…</option>
+                <option value="">Choose a target…</option>
                 <option v-for="target in stackTargetOptions(card)" :key="target.id" :value="target.id">{{ target.label }}</option>
               </select>
               <span v-if="card.isAbility">Ability from {{ card.name.replace(/ - Ability$/, '') }}</span>
