@@ -24,6 +24,7 @@ function normalizeScryfallCard(card) {
     rarity: card.rarity || "",
     set: card.set || "",
     setName: card.set_name || "",
+    collectorNumber: card.collector_number || "",
     producedMana: card.produced_mana || [],
     type_line: card.type_line || "",
     power: card.power ?? card.card_faces?.[0]?.power ?? null,

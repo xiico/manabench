@@ -1,4 +1,4 @@
-const INCOMPATIBLE_FORMAT_MESSAGE = "This decklist format isn't compatible. Use one card per line as \"Card Name, count\" or \"count Card Name\".";
+const INCOMPATIBLE_FORMAT_MESSAGE = "This decklist format isn't compatible. Use one card per line as \"Card Name, count\", \"count Card Name\", or \"count Card Name (SET) collector-number\".";
 
 function detectLineFormat(line) {
   if (/^.+,\s*\d+$/.test(line)) return "name-count";
@@ -20,9 +20,12 @@ export function parseImportText(text) {
   for (const [index, line] of lines.entries()) {
     const match = format === "name-count"
       ? line.match(/^(.+),\s*(\d+)$/)
-      : line.match(/^(\d+)\s+(.+)$/);
+      : line.match(/^(\d+)\s+(.+?)\s+\(([a-z\d]{2,8})\)\s+(\S+)$/i) ||
+        line.match(/^(\d+)\s+(.+)$/);
     const name = (format === "name-count" ? match[1] : match[2]).trim();
     const count = Number(format === "name-count" ? match[2] : match[1]);
+    const set = format === "count-name" && match[3] ? match[3].toLocaleLowerCase() : undefined;
+    const collectorNumber = set ? match[4] : undefined;
     if (!name || name.length > 120) {
       throw new Error(`Line ${index + 1}: enter a card name of 1 to 120 characters.`);
     }
@@ -30,17 +33,30 @@ export function parseImportText(text) {
       throw new Error(`Line ${index + 1}: count must be between 1 and 99.`);
     }
 
-    const key = name.toLocaleLowerCase();
+    const key = `${name.toLocaleLowerCase()}|${set || ""}|${collectorNumber || ""}`;
     const entry = entries.get(key);
     if (entry && entry.quantity + count > 99) {
       throw new Error(`Line ${index + 1}: total copies of ${name} cannot exceed 99.`);
     }
-    entries.set(key, { name: entry?.name || name, quantity: (entry?.quantity || 0) + count });
+    entries.set(key, {
+      name: entry?.name || name,
+      ...(set ? { set, collectorNumber } : {}),
+      quantity: (entry?.quantity || 0) + count
+    });
   }
   return [...entries.values()];
 }
 
-export function matchImportedCard(name, cards) {
+export function matchImportedCard(nameOrEntry, cards) {
+  const entry = typeof nameOrEntry === "string" ? { name: nameOrEntry } : nameOrEntry;
+  if (entry.set && entry.collectorNumber) {
+    return cards.find(card =>
+      card.set?.toLocaleLowerCase() === entry.set.toLocaleLowerCase() &&
+      card.collectorNumber === entry.collectorNumber
+    ) || null;
+  }
+
+  const name = entry.name;
   const normalizedName = name.toLocaleLowerCase();
   const exactMatch = cards.find(card => card.name.toLocaleLowerCase() === normalizedName);
   if (exactMatch) return exactMatch;

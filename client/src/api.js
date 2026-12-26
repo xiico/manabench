@@ -60,10 +60,10 @@ export function explainCardRules(card) {
   });
 }
 
-export function importCards(names) {
+export function importCards(identifiers) {
   return request("/api/cards/collection", {
     method: "POST",
-    body: JSON.stringify({ names })
+    body: JSON.stringify({ identifiers })
   });
 }
 

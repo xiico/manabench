@@ -411,10 +411,12 @@ async function importDeck() {
   error.value = "";
   notice.value = "";
   try {
-    const response = await importCards(entries.map(entry => entry.name));
+    const response = await importCards(entries.map(entry => entry.set
+      ? { set: entry.set, collector_number: entry.collectorNumber }
+      : { name: entry.name }));
     const matches = entries.map(entry => ({
       entry,
-      card: matchImportedCard(entry.name, response.data)
+      card: matchImportedCard(entry, response.data)
     }));
     const importedCards = matches
       .filter(match => match.card)
@@ -920,7 +922,7 @@ async function copyDeckToCollection(deckId) {
         <button class="auth-close" type="button" aria-label="Close import" @click="closeImport">×</button>
         <p class="eyebrow">BUILD FROM A LIST</p>
         <h2>Import cards</h2>
-        <p class="import-description">Paste one card per line in a supported format, such as <code>Card Name, count</code> or <code>count Card Name</code>. The format is detected automatically. Matching cards will replace the current list in a new draft deck.</p>
+        <p class="import-description">Paste one card per line in a supported format, such as <code>Card Name, count</code>, <code>count Card Name</code>, or <code>count Card Name (SET) collector-number</code>. The format is detected automatically. Matching cards will replace the current list in a new draft deck.</p>
         <form class="import-form" @submit.prevent="importDeck">
           <label for="import-list">Card list</label>
           <textarea

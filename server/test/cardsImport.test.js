@@ -78,6 +78,32 @@ test("card collection batches Scryfall name lookups and normalizes results", asy
   assert.equal(storedCards[0].updateOne.update.$setOnInsert.name, "Emrakul, the Aeons Torn");
 });
 
+test("card collection looks up a specific set and collector number", async t => {
+  let requestedIdentifiers;
+  t.mock.method(Card, "bulkWrite", async () => {});
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    requestedIdentifiers = JSON.parse(options.body).identifiers;
+    return new Response(JSON.stringify({
+      data: [{
+        id: "winota-iko",
+        name: "Winota, Joiner of Forces",
+        set: "iko",
+        set_name: "Ikoria: Lair of Behemoths",
+        collector_number: "349"
+      }],
+      not_found: []
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+
+  const response = await postToCardCollection(t, {
+    identifiers: [{ set: "IKO", collector_number: "349" }]
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(requestedIdentifiers, [{ set: "iko", collector_number: "349" }]);
+  assert.equal(response.body.data[0].collectorNumber, "349");
+});
+
 test("card search stores normalized Scryfall metadata in the cards collection", async t => {
   let storedCards;
   t.mock.method(Card, "bulkWrite", async operations => { storedCards = operations; });

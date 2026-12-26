@@ -300,21 +300,39 @@ router.get("/search", async (req, res, next) => {
 });
 
 router.post("/collection", importRateLimit, async (req, res, next) => {
-  const names = req.body?.names;
+  const identifiers = Array.isArray(req.body?.identifiers)
+    ? req.body.identifiers
+    : Array.isArray(req.body?.names)
+      ? req.body.names.map(name => ({ name }))
+      : null;
+  const validIdentifier = identifier => {
+    if (!identifier || typeof identifier !== "object" || Array.isArray(identifier)) return false;
+    if (typeof identifier.name === "string") {
+      return Boolean(identifier.name.trim()) && identifier.name.length <= 120;
+    }
+    return typeof identifier.set === "string" && /^[a-z\d]{2,8}$/i.test(identifier.set) &&
+      typeof identifier.collector_number === "string" && identifier.collector_number.length <= 24 &&
+      Boolean(identifier.collector_number.trim()) && !/\s/.test(identifier.collector_number);
+  };
   if (
-    !Array.isArray(names) ||
-    names.length < 1 ||
-    names.length > 250 ||
-    names.some(name => typeof name !== "string" || !name.trim() || name.length > 120)
+    !Array.isArray(identifiers) ||
+    identifiers.length < 1 ||
+    identifiers.length > 250 ||
+    identifiers.some(identifier => !validIdentifier(identifier))
   ) {
-    return res.status(400).json({ error: "Import between 1 and 250 valid card names." });
+    return res.status(400).json({ error: "Import between 1 and 250 valid card names or print identifiers." });
   }
 
   const data = [];
   const notFound = [];
   try {
-    for (let index = 0; index < names.length; index += 75) {
-      const identifiers = names.slice(index, index + 75).map(name => ({ name: name.trim() }));
+    for (let index = 0; index < identifiers.length; index += 75) {
+      const batch = identifiers.slice(index, index + 75).map(identifier =>
+        identifier.name ? { name: identifier.name.trim() } : {
+          set: identifier.set.toLocaleLowerCase(),
+          collector_number: identifier.collector_number
+        }
+      );
       let response;
       let payload;
       try {
@@ -325,7 +343,7 @@ router.post("/collection", importRateLimit, async (req, res, next) => {
             "Content-Type": "application/json",
             "User-Agent": "ManaBench/1.0"
           },
-          body: JSON.stringify({ identifiers }),
+          body: JSON.stringify({ identifiers: batch }),
           signal: AbortSignal.timeout(10000)
         });
         payload = await response.json();

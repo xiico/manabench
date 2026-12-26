@@ -9,6 +9,13 @@ test("parses quantity-first decklists", () => {
   ]);
 });
 
+test("parses set and collector number selectors", () => {
+  assert.deepEqual(parseImportText("1 Winota, Joiner of Forces (IKO) 349\n20 Mountain"), [
+    { name: "Winota, Joiner of Forces", set: "iko", collectorNumber: "349", quantity: 1 },
+    { name: "Mountain", quantity: 20 }
+  ]);
+});
+
 test("continues parsing name-first decklists and card names with commas", () => {
   assert.deepEqual(parseImportText("Emrakul, the Aeons Torn, 2\nMountain, 20"), [
     { name: "Emrakul, the Aeons Torn", quantity: 2 },
@@ -45,4 +52,11 @@ test("does not guess when multiple imported cards share a face name", () => {
   ];
 
   assert.equal(matchImportedCard("Front", cards), null);
+});
+
+test("matches a requested set and collector number", () => {
+  const print = { id: "winota-iko", name: "Winota, Joiner of Forces", set: "iko", collectorNumber: "349" };
+  const otherPrint = { id: "winota-promo", name: "Winota, Joiner of Forces", set: "piko", collectorNumber: "3" };
+
+  assert.equal(matchImportedCard({ name: print.name, set: "iko", collectorNumber: "349" }, [otherPrint, print]), print);
 });
