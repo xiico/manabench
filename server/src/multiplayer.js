@@ -170,6 +170,7 @@ function startGame(room) {
     deckName: player.deck.name,
     life: 20,
     poison: 0,
+    commanderTax: 0,
     library: [],
     openingHandDrawn: false,
     mulliganCount: 0,
@@ -346,6 +347,7 @@ function publicGameSnapshot(room, game, viewerId) {
       deckName: player.deck?.name || "",
       life: state?.life ?? 20,
       poison: state?.poison ?? 0,
+      commanderTax: state?.commanderTax ?? 0,
       libraryCount: state?.library.length ?? 0,
       handCount: game?.cards.filter((card) => card.ownerId === player.userId && card.zone === "hand").length ?? 0,
       openingHandDrawn: player.userId === viewerId && Boolean(state?.openingHandDrawn),
@@ -991,6 +993,13 @@ function applyAction(room, userId, action) {
         throw new Error("Invalid poison counter change.");
       }
       target.poison += action.amount;
+      break;
+    }
+    case "commander-tax": {
+      if (![-2, 2].includes(action.amount) || player.commanderTax + action.amount < 0) {
+        throw new Error("Invalid commander tax change.");
+      }
+      player.commanderTax += action.amount;
       break;
     }
     case "format":

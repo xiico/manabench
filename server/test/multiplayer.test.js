@@ -82,6 +82,20 @@ test("a multiplayer room keeps its selected format after creation", () => {
   assert.equal(room.game.format, "constructed");
 });
 
+test("commander tax can be tracked manually in two-generic-mana increments", () => {
+  const room = createRoom();
+  startReadyGame(room);
+
+  applyAction(room, "alpha", { type: "commander-tax", amount: 2 });
+  assert.equal(room.game.players.find((player) => player.userId === "alpha").commanderTax, 2);
+  assert.equal(publicState(room, "bravo").players.find((player) => player.id === "alpha").commanderTax, 2);
+
+  applyAction(room, "alpha", { type: "commander-tax", amount: -2 });
+  assert.equal(room.game.players.find((player) => player.userId === "alpha").commanderTax, 0);
+  assert.throws(() => applyAction(room, "alpha", { type: "commander-tax", amount: -2 }), /Invalid commander tax change/);
+  assert.throws(() => applyAction(room, "alpha", { type: "commander-tax", amount: 1 }), /Invalid commander tax change/);
+});
+
 test("private hands, libraries, and face-down cards stay hidden from the opponent", () => {
   const room = createRoom();
   startReadyGame(room);

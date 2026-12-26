@@ -167,6 +167,10 @@ function isHandZone(zone) {
   return ["hand", "opponent-hand"].includes(zone);
 }
 
+function isCommandZone(zone) {
+  return ["command", "opponent-command"].includes(zone);
+}
+
 function isBattlefieldZone(zone) {
   return ["battlefield", "opponent-battlefield"].includes(zone);
 }
@@ -302,6 +306,8 @@ const life = ref(20);
 const opponentLife = ref(20);
 const poison = ref(0);
 const opponentPoison = ref(0);
+const commanderTax = ref(0);
+const opponentCommanderTax = ref(0);
 const localFlow = ref({ activePlayerId: "local", priorityPlayerId: null, turnNumber: 1, stepIndex: 0 });
 const openingHandDrawn = ref(false);
 const mulliganCount = ref(0);
@@ -364,6 +370,8 @@ function captureLocalGameState() {
     opponentLife: opponentLife.value,
     poison: poison.value,
     opponentPoison: opponentPoison.value,
+    commanderTax: commanderTax.value,
+    opponentCommanderTax: opponentCommanderTax.value,
     cardsDrawnThisTurn: cardsDrawnThisTurn.value,
     localFlow: localFlow.value,
     format: format.value,
@@ -420,6 +428,8 @@ function restoreLocalGameState(state) {
   opponentLife.value = state.opponentLife;
   poison.value = state.poison ?? 0;
   opponentPoison.value = state.opponentPoison ?? 0;
+  commanderTax.value = state.commanderTax ?? 0;
+  opponentCommanderTax.value = state.opponentCommanderTax ?? 0;
   cardsDrawnThisTurn.value = state.cardsDrawnThisTurn ?? 0;
   localFlow.value = state.localFlow || { activePlayerId: "local", priorityPlayerId: null, turnNumber: 1, stepIndex: 0 };
   format.value = state.format;
@@ -576,6 +586,8 @@ const activeCombatOwner = computed(() => isLiveGame.value
   : localFlow.value.activePlayerId);
 const liveDisplayOwnPlayer = computed(() => liveUndoPreview.value?.players.find((player) => player.isSelf) ||
   liveOwnPlayer.value);
+const liveDisplayOpponent = computed(() => liveUndoPreview.value?.players.find((player) => !player.isSelf) ||
+  liveOpponent.value);
 const canControlLiveFlow = computed(() => Boolean(liveGameFlow.value?.started &&
   liveFlowPlayer.value?.isSelf && !isLiveUndoPreviewing.value));
 const canPassLivePriority = computed(() => Boolean(liveGameFlow.value?.started &&
@@ -691,6 +703,7 @@ async function selectLocalDeck(deckId) {
   openingHandKept.value = false;
   poison.value = 0;
   opponentPoison.value = 0;
+  commanderTax.value = 0;
   localFlow.value = { activePlayerId: "local", priorityPlayerId: null, turnNumber: 1, stepIndex: 0 };
   resetLocalCombatDamage();
   removePlayerCards("local");
@@ -1512,6 +1525,7 @@ function selectOpponentDeck(deckId) {
   selectedOpponentDeckId.value = deckId;
   opponentDeck.value = null;
   opponentLibrary.value = [];
+  opponentCommanderTax.value = 0;
   removePlayerCards("opponent");
   isLoadingOpponentDeck.value = false;
   opponentError.value = "";
@@ -1676,6 +1690,20 @@ function combatRoleLabel(card) {
   const assigned = card.damageAssignment ? ` · ${card.damageAssignment.targetAmount} damage` : "";
   return `Attacking ${attackTargetLabel(card)}${assigned}`;
 }
+
+function combatDetailsAttacker(card) {
+  if (!card || card.faceDown || !isCombatZone(card.zone)) return null;
+  if (card.blockedAttackerId) {
+    return cardsInZones.value.find((item) => item.gameId === card.blockedAttackerId) || null;
+  }
+  return card.attackTargetId ? card : null;
+}
+
+function assignedDamageToBlocker(attacker, blocker) {
+  return attacker.damageAssignment?.blockers?.find((assignment) => assignment.gameId === blocker.gameId)?.amount ?? 0;
+}
+
+const focusedCombatAttacker = computed(() => combatDetailsAttacker(focusedCard.value));
 
 function combatLinkStyle(card) {
   const linkedId = card.blockedAttackerId || card.gameId;
@@ -2604,6 +2632,29 @@ function changePoison(owner, amount) {
   current.value = Math.max(0, current.value + amount);
 }
 
+function commanderTaxFor(owner) {
+  if (isLiveGame.value) {
+    const player = owner === "local" ? liveDisplayOwnPlayer.value : liveDisplayOpponent.value;
+    return player?.commanderTax ?? 0;
+  }
+  return owner === "local" ? commanderTax.value : opponentCommanderTax.value;
+}
+
+function canChangeCommanderTax(owner) {
+  return canUseLiveGameActions.value && (!isLiveGame.value || owner === "local");
+}
+
+function changeCommanderTax(owner, amount) {
+  if (![-2, 2].includes(amount) || !canChangeCommanderTax(owner) ||
+    commanderTaxFor(owner) + amount < 0) return;
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "commander-tax", amount });
+    return;
+  }
+  const tax = owner === "local" ? commanderTax : opponentCommanderTax;
+  tax.value += amount;
+}
+
 function advanceLocalStep() {
   if (stackCards.value.length || localFlow.value.stepIndex >= turnSteps.length - 1) return;
   const stepIndex = localFlow.value.stepIndex + 1;
@@ -2897,7 +2948,14 @@ function changeFormat(nextFormat) {
           >
             <div v-if="zone.key !== 'opponent-combat'" class="zone-label">
               <h3>{{ zone.label.replace("Opponent ", "") }}</h3>
-              <span>{{ zone.cards.length }}</span>
+              <div class="zone-label-actions">
+                <div v-if="zone.key === 'opponent-command'" class="commander-tax" role="group" aria-label="Opponent commander tax">
+                  <button type="button" aria-label="Subtract one commander tax increment" :disabled="!canChangeCommanderTax('opponent') || commanderTaxFor('opponent') < 2" @click="changeCommanderTax('opponent', -2)">−</button>
+                  <span class="commander-tax-value" :aria-label="`Opponent commander tax: ${commanderTaxFor('opponent')} additional generic mana`">Tax +{{ commanderTaxFor('opponent') }}</span>
+                  <button type="button" aria-label="Add one commander tax increment" :disabled="!canChangeCommanderTax('opponent')" @click="changeCommanderTax('opponent', 2)">+</button>
+                </div>
+                <span>{{ zone.cards.length }}</span>
+              </div>
             </div>
 
             <div v-if="zone.cards.length || zone.key === 'opponent-battlefield'" class="opponent-zone-cards">
@@ -2969,7 +3027,7 @@ function changeFormat(nextFormat) {
                   </div>
                   <span v-if="!card.faceDown && card.markedDamage" class="damage-chip">{{ card.markedDamage }} damage</span>
                   <span v-if="isPlayArea(card.zone) && isBattleCard(card)" class="battle-defender-chip">Defender: {{ battleDefenderLabel(card) }}</span>
-                  <span v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip">{{ combatRoleLabel(card) }}</span>
+                  <button v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip" type="button" :aria-label="`Inspect combat details: ${combatRoleLabel(card)}`" @click.stop="inspectCard(card)">{{ combatRoleLabel(card) }}</button>
                   <button
                     v-if="isFaceDownZone(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                     class="face-down-toggle"
@@ -3059,7 +3117,7 @@ function changeFormat(nextFormat) {
                       <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                     </select>
                     <button v-if="isHandZone(card.zone) && isLandCard(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'battlefield'); closeCardActionMenu($event)">Play land</button>
-                    <button v-else-if="isHandZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'stack'); closeCardActionMenu($event)">Cast to stack</button>
+                    <button v-else-if="isHandZone(card.zone) || isCommandZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions || isLandCard(card)" @click="moveCard(card, 'stack'); closeCardActionMenu($event)">Cast to stack</button>
                     <label :for="`move-${card.gameId}`">Move to</label>
                     <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveCardWithoutPriority(card, 'graveyard')" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
                       <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="(!canUseLiveGameActions && destination.key !== card.zone && !canMoveCardWithoutPriority(card, destination.key)) || !canMoveCardToZone(card, destination.key)">
@@ -3224,6 +3282,11 @@ function changeFormat(nextFormat) {
               >
                 Add token
               </button>
+              <div v-if="zone.key === 'command'" class="commander-tax" role="group" aria-label="Your commander tax">
+                <button type="button" aria-label="Subtract one commander tax increment" :disabled="!canChangeCommanderTax('local') || commanderTaxFor('local') < 2" @click="changeCommanderTax('local', -2)">−</button>
+                <span class="commander-tax-value" :aria-label="`Your commander tax: ${commanderTaxFor('local')} additional generic mana`">Tax +{{ commanderTaxFor('local') }}</span>
+                <button type="button" aria-label="Add one commander tax increment" :disabled="!canChangeCommanderTax('local')" @click="changeCommanderTax('local', 2)">+</button>
+              </div>
               <span>{{ zone.key === "library" ? library.length : zone.cards.length }}</span>
               <span v-if="zone.key === 'library'">Draw: {{ cardsDrawnThisTurn }}</span>
             </div>
@@ -3323,7 +3386,7 @@ function changeFormat(nextFormat) {
                 </div>
                 <span v-if="!card.faceDown && card.markedDamage" class="damage-chip">{{ card.markedDamage }} damage</span>
                 <span v-if="isPlayArea(card.zone) && isBattleCard(card)" class="battle-defender-chip">Defender: {{ battleDefenderLabel(card) }}</span>
-                <span v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip">{{ combatRoleLabel(card) }}</span>
+                <button v-if="isCombatZone(card.zone) && !card.faceDown && combatRoleLabel(card)" class="combat-role-chip" type="button" :aria-label="`Inspect combat details: ${combatRoleLabel(card)}`" @click.stop="inspectCard(card)">{{ combatRoleLabel(card) }}</button>
                 <button
                   v-if="isFaceDownZone(card.zone) && (!multiplayerMode || card.owner === 'local') && (!entry.groupId || card.gameId === entry.mainCard.gameId)"
                   class="face-down-toggle"
@@ -3413,7 +3476,7 @@ function changeFormat(nextFormat) {
                     <option v-for="(face, index) in card.faces" :key="face.name" :value="index">{{ face.name }}</option>
                   </select>
                   <button v-if="isHandZone(card.zone) && isLandCard(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'battlefield'); closeCardActionMenu($event)">Play land</button>
-                  <button v-else-if="isHandZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="moveCard(card, 'stack'); closeCardActionMenu($event)">Cast to stack</button>
+                  <button v-else-if="isHandZone(card.zone) || isCommandZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions || isLandCard(card)" @click="moveCard(card, 'stack'); closeCardActionMenu($event)">Cast to stack</button>
                   <label :for="`move-${card.gameId}`">Move to</label>
                   <select :id="`move-${card.gameId}`" :value="card.zone" :disabled="!canUseLiveGameActions && !canMoveCardWithoutPriority(card, 'graveyard')" @change="moveCard(card, $event.target.value); closeCardActionMenu($event)">
                     <option v-for="destination in availableZoneDefinitions" :key="destination.key" :value="destination.key" :disabled="(!canUseLiveGameActions && destination.key !== card.zone && !canMoveCardWithoutPriority(card, destination.key)) || !canMoveCardToZone(card, destination.key)">
@@ -3453,11 +3516,11 @@ function changeFormat(nextFormat) {
 
         <section
           class="card-preview-zone"
-          :class="{ 'is-pinned': pinnedCardId }"
+          :class="{ 'is-pinned': pinnedCardId, 'has-combat-inspector': focusedCombatAttacker }"
           aria-label="Card preview"
         >
-          <header class="zone-heading"><h3>Card preview</h3></header>
-          <div v-if="focusedCard" class="preview-frame">
+          <header class="zone-heading"><h3>Card inspector</h3></header>
+          <div v-if="focusedCard" class="preview-frame" :class="{ 'has-combat-details': focusedCombatAttacker }">
             <div v-if="focusedCard.faceDown" class="preview-card-back" role="img" aria-label="Face-down card">✳</div>
             <img
               v-else-if="displayedFace(focusedCard).imageUrl"
@@ -3476,7 +3539,19 @@ function changeFormat(nextFormat) {
               ×
             </button>
           </div>
-          <p v-else class="preview-empty">Hover a card to view it here.</p>
+          <section v-if="focusedCombatAttacker" class="preview-combat-details" aria-label="Combat assignment">
+            <p v-if="focusedCard.gameId !== focusedCombatAttacker.gameId"><strong>Blocking:</strong> {{ focusedCombatAttacker.name }}</p>
+            <p v-if="focusedCombatAttacker.damageAssignment">
+              <strong>Target:</strong> {{ attackTargetLabel(focusedCombatAttacker) }} · {{ focusedCombatAttacker.damageAssignment.targetAmount }} damage
+            </p>
+            <p v-else><strong>Target:</strong> {{ attackTargetLabel(focusedCombatAttacker) }} · damage not assigned</p>
+            <ul v-if="blockersFor(focusedCombatAttacker).length">
+              <li v-for="blocker in blockersFor(focusedCombatAttacker)" :key="blocker.gameId">
+                {{ blocker.name }} · {{ assignedDamageToBlocker(focusedCombatAttacker, blocker) }} damage
+              </li>
+            </ul>
+          </section>
+          <p v-if="!focusedCard" class="preview-empty">Hover a card or select a combat badge to view it here.</p>
           <button
             v-if="pinnedCardId && focusedCard && !focusedCard.faceDown && hasOracleText(focusedCard)"
             class="preview-explain-button"
