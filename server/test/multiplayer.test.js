@@ -82,6 +82,25 @@ test("a multiplayer room keeps its selected format after creation", () => {
   assert.equal(room.game.format, "constructed");
 });
 
+test("a commander format starts both players at 40 life", () => {
+  const room = createRoom();
+  room.format = "commander";
+
+  startReadyGame(room);
+
+  assert.deepEqual(room.game.players.map((player) => player.life), [40, 40]);
+});
+
+test("a deck with a commander defaults to commander format and 40 life", () => {
+  const room = createRoom();
+  room.players.alpha.deck.cards[0].isCommander = true;
+
+  startReadyGame(room);
+
+  assert.equal(room.game.format, "commander");
+  assert.deepEqual(room.game.players.map((player) => player.life), [40, 40]);
+});
+
 test("commander tax can be tracked manually in two-generic-mana increments", () => {
   const room = createRoom();
   startReadyGame(room);
@@ -94,6 +113,22 @@ test("commander tax can be tracked manually in two-generic-mana increments", () 
   assert.equal(room.game.players.find((player) => player.userId === "alpha").commanderTax, 0);
   assert.throws(() => applyAction(room, "alpha", { type: "commander-tax", amount: -2 }), /Invalid commander tax change/);
   assert.throws(() => applyAction(room, "alpha", { type: "commander-tax", amount: 1 }), /Invalid commander tax change/);
+});
+
+test("online draw counter tracks drawn cards and resets at the end of a turn", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  room.game.flow.stepIndex = 2;
+
+  applyAction(room, "alpha", { type: "draw", count: 7 });
+  assert.equal(publicState(room, "alpha").players.find((player) => player.isSelf).cardsDrawnThisTurn, 2);
+  assert.equal(publicState(room, "bravo").players.find((player) => player.id === "alpha").cardsDrawnThisTurn, 2);
+
+  applyAction(room, "alpha", { type: "flow-end-turn" });
+  assert.equal(publicState(room, "alpha").players.find((player) => player.isSelf).cardsDrawnThisTurn, 0);
 });
 
 test("private hands, libraries, and face-down cards stay hidden from the opponent", () => {

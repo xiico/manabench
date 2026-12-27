@@ -41,16 +41,17 @@ router.get("/decks", async (req, res, next) => {
 
     const usernameById = new Map(players.map(({ _id, username }) => [_id.toString(), username]));
     const decks = await Deck.find({ ownerId: { $in: [...usernameById.keys()] } })
-      .select("name ownerId updatedAt")
+      .select("name ownerId updatedAt cards.isCommander")
       .sort({ updatedAt: -1 })
       .lean();
 
-    return res.json(decks.map(({ _id, name, ownerId, updatedAt }) => ({
+    return res.json(decks.map(({ _id, name, ownerId, updatedAt, cards = [] }) => ({
       id: _id.toString(),
       name,
       ownerId,
       ownerUsername: usernameById.get(ownerId),
-      updatedAt
+      updatedAt,
+      hasCommander: cards.some((card) => card.isCommander)
     })));
   } catch (error) {
     return next(error);

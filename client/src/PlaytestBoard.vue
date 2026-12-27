@@ -32,8 +32,8 @@ const librarySearchDialog = ref(null);
 const tokenDialog = ref(null);
 const pendingLibraryAction = ref(null);
 const librarySearchResults = ref([]);
-const librarySearchHoverCard = ref(null);
-const librarySearchPreviewPosition = ref({ x: 0, y: 0, left: false, above: false });
+const hoveredCardPreview = ref(null);
+const cardPreviewPosition = ref({ x: 0, y: 0, left: false, above: false });
 const librarySearchQuery = ref("");
 const librarySearchError = ref("");
 const libraryLookCount = ref(1);
@@ -268,6 +268,14 @@ function createDeckState(cards, owner = "local") {
   return { library: shuffleCards(libraryCards), commanderCards };
 }
 
+function deckHasCommander(deck) {
+  return Boolean(deck?.hasCommander ?? deck?.cards?.some((card) => card.isCommander));
+}
+
+function deckMatchesFormat(deck, selectedFormat) {
+  return deckHasCommander(deck) === (selectedFormat === "commander");
+}
+
 function groupZoneCards(cards) {
   const entries = [];
   const groupedEntries = new Map();
@@ -302,8 +310,9 @@ const opponentLibrary = ref([]);
 const cardsInZones = ref(initialDeckState.commanderCards);
 const localDeck = ref(props.deck.id || props.deck.cards.length ? props.deck : null);
 const selectedLocalDeckId = ref(props.deck.id || "");
-const life = ref(20);
-const opponentLife = ref(20);
+const initialFormat = initialDeckState.commanderCards.length ? "commander" : "constructed";
+const life = ref(initialFormat === "commander" ? 40 : 20);
+const opponentLife = ref(initialFormat === "commander" ? 40 : 20);
 const poison = ref(0);
 const opponentPoison = ref(0);
 const commanderTax = ref(0);
@@ -327,7 +336,7 @@ const opponentDecks = ref([]);
 const selectedOpponentDeckId = ref("");
 const opponentDeck = ref(null);
 const deckFilter = ref("");
-const format = ref(initialDeckState.commanderCards.length ? "commander" : "constructed");
+const format = ref(initialFormat);
 const isLoadingLocalDeck = ref(false);
 const isLoadingOpponentDecks = ref(false);
 const isLoadingOpponentDeck = ref(false);
@@ -531,16 +540,42 @@ const localDeckOptions = computed(() => props.localDecks.map((deck) => ({
   id: deck._id,
   name: deck.name,
   ownerId: deck.ownerId || props.localPlayer?.id,
-  ownerUsername: props.localPlayer?.username
+  ownerUsername: props.localPlayer?.username,
+  hasCommander: deckHasCommander(deck)
 })));
 const playtestDecks = computed(() => [...localDeckOptions.value, ...opponentDecks.value]);
+const availableOnlineDecks = computed(() => props.localDecks.filter((deck) =>
+  deckMatchesFormat(deck, multiplayerRoom.value?.format || liveFormat.value)
+));
+const selectedLiveDeckCompatible = computed(() => availableOnlineDecks.value.some((deck) =>
+  deck._id === liveDeckId.value
+));
+watch(liveDeckId, (deckId) => {
+  const selectedDeck = props.localDecks.find((deck) => deck._id === deckId);
+  if (!multiplayerRoom.value && deckHasCommander(selectedDeck)) {
+    liveFormat.value = "commander";
+  }
+});
+watch(liveFormat, (selectedFormat) => {
+  const selectedDeck = props.localDecks.find((deck) => deck._id === liveDeckId.value);
+  if (!multiplayerRoom.value && selectedDeck && !deckMatchesFormat(selectedDeck, selectedFormat)) {
+    liveDeckId.value = "";
+  }
+});
+watch(() => multiplayerRoom.value?.format, (roomFormat) => {
+  const selectedDeck = props.localDecks.find((deck) => deck._id === liveDeckId.value);
+  if (roomFormat && selectedDeck && !deckMatchesFormat(selectedDeck, roomFormat)) {
+    liveDeckId.value = "";
+  }
+});
 const selectedOpponentDeck = computed(() =>
   playtestDecks.value.find((deckOption) => deckOption.id === selectedOpponentDeckId.value)
 );
 const filteredPlaytestDecks = computed(() => {
+  const compatibleDecks = playtestDecks.value.filter((deckOption) => deckMatchesFormat(deckOption, format.value));
   const query = deckFilter.value.trim().toLowerCase();
-  if (!query) return playtestDecks.value;
-  return playtestDecks.value.filter((deckOption) =>
+  if (!query) return compatibleDecks;
+  return compatibleDecks.filter((deckOption) =>
     `${deckOption.name} ${deckOption.ownerUsername || ""}`.toLowerCase().includes(query)
   );
 });
@@ -725,7 +760,7 @@ async function selectLocalDeck(deckId) {
     const deckState = createDeckState(deck.cards);
     library.value = deckState.library;
     cardsInZones.value.push(...deckState.commanderCards);
-    if (deckState.commanderCards.length) format.value = "commander";
+    setLocalFormat(deckState.commanderCards.length ? "commander" : "constructed");
     resetLocalHistory();
   } catch (caught) {
     if (selectedLocalDeckId.value === deckId) {
@@ -819,11 +854,13 @@ function recordLifeChange(change) {
   pendingLifeHistory.changedAt = Date.now();
   if (lifeHistoryTimer) clearTimeout(lifeHistoryTimer);
   lifeHistoryTimer = setTimeout(() => {
-    lifeHistory.value.unshift({
-      id: nextLifeHistoryId++,
-      change: pendingLifeHistory.change,
-      changedAt: pendingLifeHistory.changedAt
-    });
+    if (pendingLifeHistory.change !== 0) {
+      lifeHistory.value.unshift({
+        id: nextLifeHistoryId++,
+        change: pendingLifeHistory.change,
+        changedAt: pendingLifeHistory.changedAt
+      });
+    }
     pendingLifeHistory = null;
     lifeHistoryTimer = null;
   }, 5000);
@@ -905,6 +942,7 @@ function applyLiveRoomState(room) {
   const displayGame = preview?.game || room.game;
   const displaySelf = displayPlayers.find((player) => player.isSelf);
   const other = displayPlayers.find((player) => !player.isSelf);
+  cardsDrawnThisTurn.value = displaySelf.cardsDrawnThisTurn || 0;
   cardsInZones.value = displayGame.cards.map((card) => ({
     ...card,
     owner: card.isMine ? "local" : "opponent"
@@ -1312,7 +1350,7 @@ async function openLibrarySearch() {
   if (isLibrarySearchBusy.value || isUndoPending.value || !canUseLiveGameActions.value) return;
   librarySearchQuery.value = "";
   librarySearchError.value = "";
-  librarySearchHoverCard.value = null;
+  hoveredCardPreview.value = null;
   isLibrarySearchBusy.value = true;
   try {
     const cards = isLiveGame.value
@@ -1369,7 +1407,7 @@ async function resolveLibrarySearch() {
       shuffleCards(library.value);
     }
     librarySearchResults.value = [];
-    librarySearchHoverCard.value = null;
+    hoveredCardPreview.value = null;
     librarySearchDialog.value?.close();
   } finally {
     isLibrarySearchBusy.value = false;
@@ -1379,31 +1417,31 @@ async function resolveLibrarySearch() {
 function cancelLibrarySearch() {
   if (isLibrarySearchBusy.value) return;
   librarySearchResults.value = [];
-  librarySearchHoverCard.value = null;
+  hoveredCardPreview.value = null;
   librarySearchDialog.value?.close();
 }
 
-function clearLibrarySearchHoverCard(card, event) {
+function clearCardHoverPreview(card, event) {
   if (event.type === "mouseleave" && event.currentTarget.contains(document.activeElement)) return;
   if (event.type === "focusout" && event.currentTarget.contains(event.relatedTarget)) return;
-  if (librarySearchHoverCard.value === card) librarySearchHoverCard.value = null;
+  if (hoveredCardPreview.value === card) hoveredCardPreview.value = null;
 }
 
-function showLibrarySearchHoverCard(card, event) {
-  librarySearchHoverCard.value = card;
+function showCardHoverPreview(card, event) {
+  hoveredCardPreview.value = card;
   if (event.type === "focusin") {
-    setLibrarySearchPreviewPosition(window.innerWidth / 2, window.innerHeight / 2);
+    setCardPreviewPosition(window.innerWidth / 2, window.innerHeight / 2);
   } else {
-    setLibrarySearchPreviewPosition(event.clientX, event.clientY);
+    setCardPreviewPosition(event.clientX, event.clientY);
   }
 }
 
-function moveLibrarySearchPreview(event) {
-  setLibrarySearchPreviewPosition(event.clientX, event.clientY);
+function moveCardHoverPreview(event) {
+  setCardPreviewPosition(event.clientX, event.clientY);
 }
 
-function setLibrarySearchPreviewPosition(x, y) {
-  librarySearchPreviewPosition.value = {
+function setCardPreviewPosition(x, y) {
+  cardPreviewPosition.value = {
     x,
     y,
     left: x > window.innerWidth / 2,
@@ -1554,7 +1592,7 @@ async function loadOpponentDeck() {
     const deckState = createDeckState(deck.cards, "opponent");
     opponentLibrary.value = deckState.library;
     cardsInZones.value.push(...deckState.commanderCards);
-    if (deckState.commanderCards.length) format.value = "commander";
+    if (deckState.commanderCards.length) setLocalFormat("commander");
     resetLocalHistory();
   } catch (caught) {
     if (selectedOpponentDeckId.value === deckId) {
@@ -2033,13 +2071,9 @@ async function applyCombatDamage(attacker) {
 async function drawCard(destination = "hand", source = library, trackDraw = true) {
   if (isLiveGame.value) {
     if (source !== library) return;
-    const libraryCountBefore = library.value.length;
-    const succeeded = await submitLiveAction(destination === "graveyard"
+    await submitLiveAction(destination === "graveyard"
       ? { type: "mill" }
       : { type: "draw", count: 1 });
-    if (succeeded && trackDraw && destination === "hand") {
-      cardsDrawnThisTurn.value += Math.max(0, libraryCountBefore - library.value.length);
-    }
     return;
   }
   const card = source.value.at(-1);
@@ -2718,12 +2752,11 @@ function changeFace(card, faceIndex) {
   card.faceIndex = faceIndex;
 }
 
-function changeFormat(nextFormat) {
-  if (isLiveGame.value) {
-    submitLiveAction({ type: "format", format: nextFormat });
-    return;
-  }
+function setLocalFormat(nextFormat) {
   format.value = nextFormat;
+  const startingLife = nextFormat === "commander" ? 40 : 20;
+  life.value = startingLife;
+  opponentLife.value = startingLife;
 }
 </script>
 
@@ -2832,7 +2865,7 @@ function changeFormat(nextFormat) {
             </div>
             <details class="opponent-deck-picker">
               <summary aria-label="Choose opponent deck">
-                {{ selectedOpponentDeck ? `${selectedOpponentDeck.name} · ${selectedOpponentDeck.ownerUsername}` : !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks ? "Loading decks…" : playtestDecks.length ? "Choose a deck…" : "No decks available" }}
+                {{ selectedOpponentDeck ? `${selectedOpponentDeck.name} · ${selectedOpponentDeck.ownerUsername}` : !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks ? "Loading decks…" : filteredPlaytestDecks.length ? "Choose a deck…" : playtestDecks.length ? `No ${format} decks available` : "No decks available" }}
               </summary>
               <div class="opponent-deck-picker-menu">
                 <input
@@ -2855,7 +2888,7 @@ function changeFormat(nextFormat) {
                     {{ deckOption.name }} · {{ deckOption.ownerUsername }}
                   </button>
                 </div>
-                <p v-else>{{ deckFilter ? "No decks match your filter" : "No decks available" }}</p>
+                <p v-else>{{ deckFilter ? "No decks match your filter and format" : playtestDecks.length ? `No ${format} decks available` : "No decks available" }}</p>
               </div>
             </details>
             <button
@@ -2908,10 +2941,9 @@ function changeFormat(nextFormat) {
             <span class="format-label">FORMAT</span>
             <span>{{ (multiplayerRoom?.format || format) === "commander" ? "Commander" : "Constructed" }}</span>
           </div>
-          <div v-else class="format-toggle" role="group" aria-label="Playtest format">
+          <div v-else class="format-info" aria-label="Game format">
             <span class="format-label">FORMAT</span>
-            <button type="button" :disabled="!canUseLiveGameActions" :aria-pressed="format === 'constructed'" @click="changeFormat('constructed')">Constructed</button>
-            <button type="button" :disabled="!canUseLiveGameActions" :aria-pressed="format === 'commander'" @click="changeFormat('commander')">Commander</button>
+            <span>{{ format === "commander" ? "Commander" : "Constructed" }}</span>
           </div>
           <span v-if="opponentError" class="opponent-error" role="alert">{{ opponentError }}</span>
         </div>
@@ -3235,7 +3267,7 @@ function changeFormat(nextFormat) {
             @change="selectLocalDeck($event.target.value)"
           >
             <option value="">
-              {{ !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks || isLoadingLocalDeck ? "Loading…" : !playtestDecks.length ? "No decks available" : filteredPlaytestDecks.length ? "Choose your deck…" : "No decks match your filter" }}
+              {{ !isAuthenticated ? "Sign in to load decks" : isLoadingOpponentDecks || isLoadingLocalDeck ? "Loading…" : !playtestDecks.length ? "No decks available" : filteredPlaytestDecks.length ? "Choose your deck…" : deckFilter ? "No decks match your filter and format" : `No ${format} decks available` }}
             </option>
             <option
               v-for="deckOption in playtestDecks"
@@ -3620,11 +3652,11 @@ function changeFormat(nextFormat) {
             :key="card.gameId"
             class="library-search-card"
             :class="{ 'is-selected': card.selected }"
-            @mouseenter="showLibrarySearchHoverCard(card, $event)"
-            @mouseleave="clearLibrarySearchHoverCard(card, $event)"
-            @mousemove="moveLibrarySearchPreview"
-            @focusin="showLibrarySearchHoverCard(card, $event)"
-            @focusout="clearLibrarySearchHoverCard(card, $event)"
+            @mouseenter="showCardHoverPreview(card, $event)"
+            @mouseleave="clearCardHoverPreview(card, $event)"
+            @mousemove="moveCardHoverPreview"
+            @focusin="showCardHoverPreview(card, $event)"
+            @focusout="clearCardHoverPreview(card, $event)"
           >
             <button
               type="button"
@@ -3651,19 +3683,19 @@ function changeFormat(nextFormat) {
           </article>
         </div>
         <div
-          v-if="librarySearchHoverCard?.imageUrl"
+          v-if="hoveredCardPreview?.imageUrl"
           class="library-search-hover-preview"
           :class="{
-            'is-left-of-cursor': librarySearchPreviewPosition.left,
-            'is-above-cursor': librarySearchPreviewPosition.above
+            'is-left-of-cursor': cardPreviewPosition.left,
+            'is-above-cursor': cardPreviewPosition.above
           }"
           :style="{
-            '--cursor-x': `${librarySearchPreviewPosition.x}px`,
-            '--cursor-y': `${librarySearchPreviewPosition.y}px`
+            '--cursor-x': `${cardPreviewPosition.x}px`,
+            '--cursor-y': `${cardPreviewPosition.y}px`
           }"
           aria-hidden="true"
         >
-          <img :src="librarySearchHoverCard.imageUrl" alt="" />
+          <img :src="hoveredCardPreview.imageUrl" alt="" />
         </div>
         <div class="library-search-actions">
           <button type="button" :disabled="!selectedLibrarySearchCount || isLibrarySearchBusy || isUndoPending" @click="resolveLibrarySearch">
@@ -3684,7 +3716,16 @@ function changeFormat(nextFormat) {
         <p class="player-kicker">{{ pendingLibraryAction.method === "scry" ? "SCRY" : "SURVEIL" }} {{ pendingLibraryAction.cards.length }}</p>
         <h2 id="library-action-title">Choose where each card goes</h2>
         <div class="library-action-card-list">
-          <article v-for="(card, index) in pendingLibraryAction.cards" :key="card.gameId" class="library-action-card">
+          <article
+            v-for="(card, index) in pendingLibraryAction.cards"
+            :key="card.gameId"
+            class="library-action-card"
+            @mouseenter="showCardHoverPreview(card, $event)"
+            @mouseleave="clearCardHoverPreview(card, $event)"
+            @mousemove="moveCardHoverPreview"
+            @focusin="showCardHoverPreview(card, $event)"
+            @focusout="clearCardHoverPreview(card, $event)"
+          >
             <img v-if="card.imageUrl" class="library-action-card-image" :src="card.imageUrl" :alt="card.name" />
             <div class="library-action-card-details">
               <h3>{{ index + 1 }}. {{ card.name }}</h3>
@@ -3708,6 +3749,21 @@ function changeFormat(nextFormat) {
               </div>
             </div>
           </article>
+        </div>
+        <div
+          v-if="hoveredCardPreview?.imageUrl"
+          class="library-search-hover-preview"
+          :class="{
+            'is-left-of-cursor': cardPreviewPosition.left,
+            'is-above-cursor': cardPreviewPosition.above
+          }"
+          :style="{
+            '--cursor-x': `${cardPreviewPosition.x}px`,
+            '--cursor-y': `${cardPreviewPosition.y}px`
+          }"
+          aria-hidden="true"
+        >
+          <img :src="hoveredCardPreview.imageUrl" alt="" />
         </div>
         <div class="library-action-choices">
           <button type="button" :disabled="isLibraryActionBusy || isUndoPending" @click="resolveLibraryAction">Confirm</button>
@@ -3737,7 +3793,16 @@ function changeFormat(nextFormat) {
         <p v-if="tokenSearchError" class="token-search-error" role="status">{{ tokenSearchError }}</p>
         <p v-else-if="!tokenSearchResults.length" class="token-search-hint">Search by token name or type.</p>
         <div v-if="tokenSearchResults.length" class="token-search-results" aria-label="Token search results">
-          <div v-for="card in tokenSearchResults" :key="card.id" class="token-search-result">
+          <div
+            v-for="card in tokenSearchResults"
+            :key="card.id"
+            class="token-search-result"
+            @mouseenter="showCardHoverPreview(card, $event)"
+            @mouseleave="clearCardHoverPreview(card, $event)"
+            @mousemove="moveCardHoverPreview"
+            @focusin="showCardHoverPreview(card, $event)"
+            @focusout="clearCardHoverPreview(card, $event)"
+          >
             <img v-if="card.imageUrl" :src="card.imageUrl" :alt="card.name" loading="lazy" />
             <span v-else class="token-search-placeholder" aria-hidden="true">✳</span>
             <div>
@@ -3748,6 +3813,21 @@ function changeFormat(nextFormat) {
               {{ isCreatingToken ? "Adding…" : "Add" }}
             </button>
           </div>
+        </div>
+        <div
+          v-if="hoveredCardPreview?.imageUrl"
+          class="library-search-hover-preview"
+          :class="{
+            'is-left-of-cursor': cardPreviewPosition.left,
+            'is-above-cursor': cardPreviewPosition.above
+          }"
+          :style="{
+            '--cursor-x': `${cardPreviewPosition.x}px`,
+            '--cursor-y': `${cardPreviewPosition.y}px`
+          }"
+          aria-hidden="true"
+        >
+          <img :src="hoveredCardPreview.imageUrl" alt="" />
         </div>
         <button type="button" class="online-cancel-button" :disabled="isCreatingToken" @click="tokenDialog?.close()">Cancel</button>
       </div>
@@ -3760,19 +3840,20 @@ function changeFormat(nextFormat) {
         <p class="online-player-name">Playing as <strong>{{ localPlayer?.username }}</strong></p>
 
         <template v-if="!multiplayerRoom">
-          <label for="online-deck">Your saved deck</label>
-          <select id="online-deck" v-model="liveDeckId" :disabled="!localDecks.length">
-            <option value="">Choose one of your saved decks…</option>
-            <option v-for="savedDeck in localDecks" :key="savedDeck._id" :value="savedDeck._id">
-              {{ savedDeck.name }}
-            </option>
-          </select>
           <label for="online-format">Game format</label>
           <select id="online-format" v-model="liveFormat">
             <option value="constructed">Constructed</option>
             <option value="commander">Commander</option>
           </select>
-          <button type="button" :disabled="!isLiveConnected || isLiveBusy || !liveDeckId" @click="createLiveRoom">
+          <label for="online-deck">Your saved deck</label>
+          <select id="online-deck" v-model="liveDeckId" :disabled="!localDecks.length">
+            <option value="">Choose a compatible saved deck…</option>
+            <option v-for="savedDeck in availableOnlineDecks" :key="savedDeck._id" :value="savedDeck._id">
+              {{ savedDeck.name }}
+            </option>
+          </select>
+          <small v-if="localDecks.length && !availableOnlineDecks.length">No saved decks match this format.</small>
+          <button type="button" :disabled="!isLiveConnected || isLiveBusy || !selectedLiveDeckCompatible" @click="createLiveRoom">
             {{ isLiveBusy ? "Creating…" : "Create room" }}
           </button>
 
@@ -3801,12 +3882,13 @@ function changeFormat(nextFormat) {
             <p>{{ liveOpponent?.username || "The host" }} is ready. Choose your deck to start.</p>
             <label for="joiner-deck">Your saved deck</label>
             <select id="joiner-deck" v-model="liveDeckId" :disabled="!localDecks.length">
-              <option value="">Choose one of your saved decks…</option>
-              <option v-for="savedDeck in localDecks" :key="savedDeck._id" :value="savedDeck._id">
+              <option value="">Choose a compatible saved deck…</option>
+              <option v-for="savedDeck in availableOnlineDecks" :key="savedDeck._id" :value="savedDeck._id">
                 {{ savedDeck.name }}
               </option>
             </select>
-            <button type="button" :disabled="isLiveBusy || !liveDeckId" @click="chooseLiveDeck">
+            <small v-if="localDecks.length && !availableOnlineDecks.length">No saved decks match this format.</small>
+            <button type="button" :disabled="isLiveBusy || !selectedLiveDeckCompatible" @click="chooseLiveDeck">
               {{ isLiveBusy ? "Starting…" : "Choose deck & start" }}
             </button>
           </div>

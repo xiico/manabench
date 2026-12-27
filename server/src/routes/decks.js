@@ -11,10 +11,13 @@ const router = express.Router();
 router.get("/", async (req, res, next) => {
   try {
     const decks = await Deck.find({ ownerId: req.userId })
-      .select("name status updatedAt")
+      .select("name status updatedAt cards.isCommander")
       .sort({ updatedAt: -1 })
       .lean();
-    return res.json(decks);
+    return res.json(decks.map(({ cards = [], ...deck }) => ({
+      ...deck,
+      hasCommander: cards.some((card) => card.isCommander)
+    })));
   } catch (error) {
     return next(error);
   }

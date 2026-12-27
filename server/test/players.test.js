@@ -13,7 +13,7 @@ function queryResult(value) {
   };
 }
 
-test("available player decks include owners and only deck metadata", async () => {
+test("available player decks include format metadata without exposing cards", async () => {
   const originalUserFind = User.find;
   const originalDeckFind = Deck.find;
   User.find = (filter) => {
@@ -26,8 +26,8 @@ test("available player decks include owners and only deck metadata", async () =>
   Deck.find = (filter) => {
     assert.deepEqual(filter, { ownerId: { $in: ["player-a", "player-b"] } });
     return queryResult([
-      { _id: "deck-a", name: "Alpha deck", ownerId: "player-a", updatedAt: new Date("2026-01-01"), cards: [{ name: "Hidden card" }] },
-      { _id: "deck-b", name: "Bravo deck", ownerId: "player-b", updatedAt: new Date("2026-01-02"), cards: [{ name: "Hidden card" }] }
+      { _id: "deck-a", name: "Alpha deck", ownerId: "player-a", updatedAt: new Date("2026-01-01"), cards: [{ isCommander: true }] },
+      { _id: "deck-b", name: "Bravo deck", ownerId: "player-b", updatedAt: new Date("2026-01-02"), cards: [{ isCommander: false }] }
     ]);
   };
 
@@ -52,14 +52,16 @@ test("available player decks include owners and only deck metadata", async () =>
         name: "Alpha deck",
         ownerId: "player-a",
         ownerUsername: "Alpha",
-        updatedAt: "2026-01-01T00:00:00.000Z"
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        hasCommander: true
       },
       {
         id: "deck-b",
         name: "Bravo deck",
         ownerId: "player-b",
         ownerUsername: "Bravo",
-        updatedAt: "2026-01-02T00:00:00.000Z"
+        updatedAt: "2026-01-02T00:00:00.000Z",
+        hasCommander: false
       }
     ]);
   } finally {

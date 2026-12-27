@@ -164,13 +164,19 @@ function makeCard(card, ownerId, zone) {
 }
 
 function startGame(room) {
+  const hasCommander = Object.values(room.players).some(({ deck }) =>
+    deck.cards.some((card) => card.isCommander)
+  );
+  const format = room.format || (hasCommander ? "commander" : "constructed");
+  const startingLife = format === "commander" ? 40 : 20;
   const players = Object.values(room.players).map((player) => ({
     userId: player.userId,
     username: player.username,
     deckName: player.deck.name,
-    life: 20,
+    life: startingLife,
     poison: 0,
     commanderTax: 0,
+    cardsDrawnThisTurn: 0,
     library: [],
     openingHandDrawn: false,
     mulliganCount: 0,
@@ -178,7 +184,6 @@ function startGame(room) {
   }));
   const startingPlayerId = players[randomInt(players.length)].userId;
   const cards = [];
-  let hasCommander = false;
 
   for (const playerState of players) {
     const player = room.players[playerState.userId];
@@ -187,8 +192,7 @@ function startGame(room) {
         const commander = Boolean(deckCard.isCommander && copy === 0);
         const gameCard = makeCard(deckCard, player.userId, commander ? "command" : "library");
         cards.push(gameCard);
-        if (commander) hasCommander = true;
-        else playerState.library.push(gameCard.gameId);
+        if (!commander) playerState.library.push(gameCard.gameId);
       }
     }
     shuffle(playerState.library);
@@ -198,7 +202,7 @@ function startGame(room) {
     players,
     cards,
     nextStackOrder: 0,
-    format: room.format || (hasCommander ? "commander" : "constructed"),
+    format,
     flow: {
       started: false,
       activePlayerId: startingPlayerId,
@@ -348,6 +352,7 @@ function publicGameSnapshot(room, game, viewerId) {
       life: state?.life ?? 20,
       poison: state?.poison ?? 0,
       commanderTax: state?.commanderTax ?? 0,
+      cardsDrawnThisTurn: state?.cardsDrawnThisTurn ?? 0,
       libraryCount: state?.library.length ?? 0,
       handCount: game?.cards.filter((card) => card.ownerId === player.userId && card.zone === "hand").length ?? 0,
       openingHandDrawn: player.userId === viewerId && Boolean(state?.openingHandDrawn),
@@ -890,6 +895,7 @@ function applyAction(room, userId, action) {
       const nextPlayer = game.players[(activeIndex + 1) % game.players.length];
       game.flow.activePlayerId = nextPlayer.userId;
       game.flow.turnNumber += 1;
+      for (const playerState of game.players) playerState.cardsDrawnThisTurn = 0;
       setFlowStep(game, 0);
       resetCombatDamage(game);
       break;
@@ -901,6 +907,7 @@ function applyAction(room, userId, action) {
       for (let index = 0; index < count && player.library.length; index += 1) {
         const card = findCard(game, player.library.pop());
         moveGameCardToZone(card, action.type === "mill" ? "graveyard" : "hand");
+        if (action.type === "draw") player.cardsDrawnThisTurn = (player.cardsDrawnThisTurn ?? 0) + 1;
       }
       break;
     }
