@@ -1366,6 +1366,43 @@ test("an opponent priority window auto-passes at its server deadline", () => {
   assert.equal(room.game.flow.priorityDeadlineAt, null);
 });
 
+test("online untap advances only the active player's selected tapped permanents", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  const activePlayerId = room.game.flow.activePlayerId;
+  const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
+  const activePermanents = room.game.cards.filter((card) => card.ownerId === activePlayerId).slice(0, 2);
+  const opponentPermanent = room.game.cards.find((card) => card.ownerId === opponentId);
+  for (const card of [...activePermanents, opponentPermanent]) {
+    card.zone = "battlefield";
+    card.tapped = true;
+  }
+  opponentPermanent.controllerId = opponentId;
+
+  assert.throws(
+    () => applyAction(room, activePlayerId, { type: "flow-advance" }),
+    /Choose permanents to untap/
+  );
+  assert.throws(
+    () => applyAction(room, activePlayerId, {
+      type: "flow-advance",
+      untapCardIds: [opponentPermanent.gameId]
+    }),
+    /only your tapped permanents/
+  );
+
+  applyAction(room, activePlayerId, {
+    type: "flow-advance",
+    untapCardIds: [activePermanents[0].gameId]
+  });
+
+  assert.equal(activePermanents[0].tapped, false);
+  assert.equal(activePermanents[1].tapped, true);
+  assert.equal(opponentPermanent.tapped, true);
+  assert.equal(room.game.flow.stepIndex, 1);
+});
+
 test("online turn flow only ends after cleanup", () => {
   const room = createRoom();
   startGame(room);

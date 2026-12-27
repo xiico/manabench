@@ -28,6 +28,9 @@ const formattedCardExplanation = computed(() => DOMPurify.sanitize(
   marked.parse(cardExplanation.value, { async: false })
 ));
 const libraryActionDialog = ref(null);
+const untapDialog = ref(null);
+const untapPromptCards = ref([]);
+const selectedUntapCardIds = ref([]);
 const librarySearchDialog = ref(null);
 const tokenDialog = ref(null);
 const pendingLibraryAction = ref(null);
@@ -1449,17 +1452,36 @@ function setCardPreviewPosition(x, y) {
   };
 }
 
-async function submitLiveFlowAction(type) {
+async function submitLiveFlowAction(type, actionFields = {}) {
   const canSubmit = ["flow-pass-priority", "flow-hold-priority"].includes(type)
     ? canPassLivePriority.value
     : canControlLiveFlow.value;
   if (!canSubmit || isLiveFlowBusy.value) return;
+  if (type === "flow-advance" && !Object.hasOwn(actionFields, "untapCardIds") &&
+    liveGameFlow.value?.step === "Untap step") {
+    const tappedPermanents = cardsInZones.value.filter((card) =>
+      isPlayArea(card.zone) && card.tapped && sideOfCard(card) === activeCombatOwner.value
+    );
+    if (tappedPermanents.length) {
+      untapPromptCards.value = tappedPermanents;
+      selectedUntapCardIds.value = tappedPermanents.map((card) => card.gameId);
+      untapDialog.value?.showModal();
+      return;
+    }
+  }
   isLiveFlowBusy.value = true;
   try {
-    await submitLiveAction({ type });
+    const submitted = await submitLiveAction({ type, ...actionFields });
+    if (submitted && Object.hasOwn(actionFields, "untapCardIds")) cancelUntapSelection();
   } finally {
     isLiveFlowBusy.value = false;
   }
+}
+
+function confirmLiveUntapSelection() {
+  return submitLiveFlowAction("flow-advance", {
+    untapCardIds: [...selectedUntapCardIds.value]
+  });
 }
 
 async function beginLibraryAction(method) {
@@ -2691,12 +2713,51 @@ function changeCommanderTax(owner, amount) {
 
 function advanceLocalStep() {
   if (stackCards.value.length || localFlow.value.stepIndex >= turnSteps.length - 1) return;
+  if (localFlow.value.stepIndex === 0) {
+    const tappedPermanents = cardsInZones.value.filter((card) =>
+      isPlayArea(card.zone) && card.tapped && sideOfCard(card) === localFlow.value.activePlayerId
+    );
+    if (tappedPermanents.length) {
+      untapPromptCards.value = tappedPermanents;
+      selectedUntapCardIds.value = tappedPermanents.map((card) => card.gameId);
+      untapDialog.value?.showModal();
+      return;
+    }
+  }
+  continueLocalStep();
+}
+
+function continueLocalStep() {
+  if (stackCards.value.length || localFlow.value.stepIndex >= turnSteps.length - 1) return;
   const stepIndex = localFlow.value.stepIndex + 1;
   localFlow.value = {
     ...localFlow.value,
     stepIndex,
     priorityPlayerId: turnSteps[stepIndex].hasPriority ? localFlow.value.activePlayerId : null
   };
+}
+
+function toggleUntapSelection(gameId) {
+  selectedUntapCardIds.value = selectedUntapCardIds.value.includes(gameId)
+    ? selectedUntapCardIds.value.filter((selectedId) => selectedId !== gameId)
+    : [...selectedUntapCardIds.value, gameId];
+}
+
+function confirmUntapSelection() {
+  const selectedIds = new Set(selectedUntapCardIds.value);
+  for (const card of untapPromptCards.value) {
+    if (selectedIds.has(card.gameId) && isPlayArea(card.zone) && card.tapped) card.tapped = false;
+  }
+  untapDialog.value?.close();
+  untapPromptCards.value = [];
+  selectedUntapCardIds.value = [];
+  continueLocalStep();
+}
+
+function cancelUntapSelection() {
+  untapDialog.value?.close();
+  untapPromptCards.value = [];
+  selectedUntapCardIds.value = [];
 }
 
 function passLocalPriority() {
@@ -3598,6 +3659,42 @@ function setLocalFormat(nextFormat) {
         <span>Combat</span>
       </div>
     </main>
+
+    <dialog
+      ref="untapDialog"
+      class="online-room-dialog untap-dialog"
+      aria-labelledby="untap-title"
+      @cancel.prevent="cancelUntapSelection"
+    >
+      <div class="online-room-dialog-content">
+        <p class="player-kicker">UNTAP STEP</p>
+        <h2 id="untap-title">Choose permanents to untap</h2>
+        <p class="untap-description">All tapped permanents are selected. Unselect any that should remain tapped.</p>
+        <div class="untap-card-list">
+          <label v-for="card in untapPromptCards" :key="card.gameId" class="untap-card-row">
+            <input
+              type="checkbox"
+              :checked="selectedUntapCardIds.includes(card.gameId)"
+              @change="toggleUntapSelection(card.gameId)"
+            />
+            <img v-if="!card.faceDown && displayedFace(card).imageUrl" :src="displayedFace(card).imageUrl" alt="" />
+            <span v-else class="untap-card-placeholder" aria-hidden="true">Face-down</span>
+            <span class="untap-card-details">
+              <strong>{{ card.faceDown ? "Face-down permanent" : displayedFace(card).name || card.name }}</strong>
+              <small>{{ card.typeLine }}</small>
+            </span>
+          </label>
+        </div>
+        <div class="untap-actions">
+          <button
+            type="button"
+            :disabled="isLiveGame && (isLiveFlowBusy || isUndoPending)"
+            @click="isLiveGame ? confirmLiveUntapSelection() : confirmUntapSelection()"
+          >Untap selected and continue</button>
+          <button type="button" class="online-cancel-button" @click="cancelUntapSelection">Stay in untap step</button>
+        </div>
+      </div>
+    </dialog>
 
     <dialog ref="cardExplanationDialog" class="online-room-dialog card-explanation-dialog" aria-labelledby="card-explanation-title">
       <div class="online-room-dialog-content">

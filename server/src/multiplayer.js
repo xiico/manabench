@@ -841,6 +841,29 @@ function applyAction(room, userId, action) {
       if (flowSteps[game.flow.stepIndex].hasPriority || game.flow.priorityKind === "stack") {
         throw new Error("Pass priority before advancing this step.");
       }
+      if (game.flow.stepIndex === 0) {
+        const tappedPermanents = game.cards.filter((card) =>
+          cardAttributeZones.has(card.zone) && card.controllerId === userId && card.tapped
+        );
+        if (tappedPermanents.length && !Array.isArray(action.untapCardIds)) {
+          throw new Error("Choose permanents to untap before advancing.");
+        }
+        if (action.untapCardIds !== undefined) {
+          if (!Array.isArray(action.untapCardIds) ||
+            new Set(action.untapCardIds).size !== action.untapCardIds.length) {
+            throw new Error("Invalid untap selection.");
+          }
+          const tappedCardIds = new Set(tappedPermanents.map((card) => card.gameId));
+          if (action.untapCardIds.some((gameId) => !tappedCardIds.has(gameId))) {
+            throw new Error("Choose only your tapped permanents to untap.");
+          }
+          for (const card of tappedPermanents) {
+            if (action.untapCardIds.includes(card.gameId)) card.tapped = false;
+          }
+        }
+      } else if (action.untapCardIds !== undefined) {
+        throw new Error("Untap selection is only valid during the untap step.");
+      }
       advanceFlowStep(game);
       break;
     }
