@@ -395,7 +395,7 @@ function captureLocalGameState() {
         damageAssignment: card.damageAssignment || null,
         markedDamage: card.markedDamage || 0,
         faceDown: card.faceDown,
-        faceIndex: inPlayArea ? card.faceIndex : 0,
+        faceIndex: inPlayArea || isHandZone(card.zone) ? card.faceIndex : 0,
         groupId: card.groupId,
         groupOrder: card.groupOrder,
         stackOrder: card.stackOrder ?? null,
@@ -2840,7 +2840,7 @@ function toggleFaceDown(card) {
 }
 
 function changeFace(card, faceIndex) {
-  if (!isPlayArea(card.zone)) return;
+  if (!isPlayArea(card.zone) && !isHandZone(card.zone)) return;
   if (isLiveGame.value) {
     if (card.owner === "local") {
       delete damageDrafts.value[card.gameId];
@@ -3243,9 +3243,9 @@ function setLocalFormat(nextFormat) {
                       {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                     </button>
                     <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
-                    <label v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                    <label v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                     <select
-                      v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1"
+                      v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1"
                       :id="`face-${card.gameId}`"
                       :value="card.faceIndex || 0"
                       :disabled="!canUseLiveGameActions"
@@ -3609,9 +3609,9 @@ function setLocalFormat(nextFormat) {
                     {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
                   </button>
                   <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
-                  <label v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
+                  <label v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                   <select
-                    v-if="isPlayArea(card.zone) && !card.faceDown && card.faces?.length > 1"
+                    v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1"
                     :id="`face-${card.gameId}`"
                     :value="card.faceIndex || 0"
                     :disabled="!canUseLiveGameActions"

@@ -16,6 +16,7 @@ const heldPriorityWindowMs = 3 * 60 * 1000;
 const maxGameHistoryEntries = 101;
 const playableZones = new Set(["hand", "stack", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
 const cardAttributeZones = new Set(["battlefield", "combat"]);
+const faceChangeZones = new Set(["hand", ...cardAttributeZones]);
 const faceDownZones = new Set(["hand", "battlefield", "combat", "exile"]);
 const concealedZones = new Set(["hand", "exile"]);
 const cardCounterTypes = new Set(["Power", "Toughness", "Defense", "+1/+1", "-1/-1", "Loyalty", "Lore", "Stun", "Charge"]);
@@ -1226,7 +1227,7 @@ function applyAction(room, userId, action) {
         action.faceIndex < 0 || action.faceIndex >= (card.faces?.length || 1)) {
         throw new Error("Invalid card face.");
       }
-      if (!cardAttributeZones.has(card.zone)) throw new Error("Card attributes can only be changed in play areas.");
+      if (!faceChangeZones.has(card.zone)) throw new Error("Card faces can only be changed in hand or play areas.");
       if (card.faceIndex !== action.faceIndex && card.damageAssignment) {
         card.damageAssignment = null;
       }

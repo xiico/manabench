@@ -425,6 +425,18 @@ test("zone changes reset card attributes while moving between play areas preserv
   assert.deepEqual(card.counters, []);
 });
 
+test("a card in hand can switch faces for inspection", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const card = room.game.cards.find((item) => item.ownerId === "alpha" && item.zone === "hand");
+  card.faces = [{ name: "Front" }, { name: "Back" }];
+
+  applyAction(room, "alpha", { type: "face", gameId: card.gameId, faceIndex: 1 });
+
+  assert.equal(card.faceIndex, 1);
+});
+
 test("face-down cards can be set in hand and stay face-down when moved to exile", () => {
   const room = createRoom();
   startReadyGame(room);
