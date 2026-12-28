@@ -249,7 +249,7 @@ test("card explanation logs OpenAI diagnostics when a successful response has no
   const logs = [];
   let usageLog;
   mockCardCache(t);
-  t.mock.method(console, "error", (...args) => logs.push(args));
+  t.mock.method(console, "log", (...args) => logs.push(args));
   t.mock.method(console, "info", (...args) => { usageLog = args; });
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
     id: "resp-test",
@@ -278,8 +278,11 @@ test("card explanation logs OpenAI diagnostics when a successful response has no
     totalTokens: 950,
     reasoningTokens: 500
   }]);
-  assert.equal(logs[0][0], "OpenAI card explanation response contained no text:");
-  assert.deepEqual(logs[0][1], {
+  const logEntry = JSON.parse(logs[0][0]);
+  assert.equal(logEntry.level, "error");
+  assert.equal(logEntry.event, "cards.explanation.empty_response");
+  assert.equal(logEntry.error.message, "OpenAI returned no explanation text.");
+  assert.deepEqual(logEntry.context, {
     requestId: "req-test",
     responseId: "resp-test",
     status: "incomplete",
@@ -307,7 +310,7 @@ test("card explanation logs OpenAI API error details", async t => {
 
   const logs = [];
   mockCardCache(t);
-  t.mock.method(console, "error", (...args) => logs.push(args));
+  t.mock.method(console, "log", (...args) => logs.push(args));
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
     error: { message: "The model is not available.", type: "invalid_request_error", code: "model_not_found", param: "model" }
   }), {
@@ -318,13 +321,13 @@ test("card explanation logs OpenAI API error details", async t => {
   const response = await postExplanation(t, { token: userToken() });
 
   assert.equal(response.status, 502);
-  assert.equal(logs[0][0], "OpenAI card explanation request failed:");
-  assert.deepEqual(logs[0][1], {
+  const logEntry = JSON.parse(logs[0][0]);
+  assert.equal(logEntry.level, "error");
+  assert.equal(logEntry.event, "cards.explanation.provider_error");
+  assert.equal(logEntry.error.message, "OpenAI returned HTTP 404.");
+  assert.deepEqual(logEntry.context, {
     httpStatus: 404,
     requestId: "req-error",
-    responseId: undefined,
-    status: undefined,
-    incompleteDetails: undefined,
     error: {
       message: "The model is not available.",
       type: "invalid_request_error",

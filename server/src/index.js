@@ -7,6 +7,7 @@ const { Server } = require("socket.io");
 const app = require("./app");
 const { attachMultiplayer } = require("./multiplayer");
 const { jwtSecret } = require("./middleware/requireAuth");
+const { logError } = require("./logger");
 
 const port = process.env.PORT || 3000;
 const server = http.createServer(app);
@@ -18,20 +19,26 @@ const mongoUri =
   (process.env.NODE_ENV === "production" ? "" : "mongodb://127.0.0.1:27017/manabench");
 
 if (!mongoUri) {
-  console.error("MONGODB_URI is required to start ManaBench in production.");
-  process.exit(1);
-}
-
-if (!/^mongodb(?:\+srv)?:\/\//.test(mongoUri)) {
-  console.error(
-    "Invalid MONGODB_URI: it must start with mongodb:// or mongodb+srv://. " +
-      "To use the local development default, remove MONGODB_URI from the root .env file."
+  logError(
+    "server.startup.configuration_error",
+    new Error("MONGODB_URI is required to start ManaBench in production.")
   );
   process.exit(1);
 }
 
+if (!/^mongodb(?:\+srv)?:\/\//.test(mongoUri)) {
+  logError("server.startup.configuration_error", new Error(
+    "Invalid MONGODB_URI: it must start with mongodb:// or mongodb+srv://. " +
+      "To use the local development default, remove MONGODB_URI from the root .env file."
+  ));
+  process.exit(1);
+}
+
 if (process.env.NODE_ENV === "production" && jwtSecret.length < 32) {
-  console.error("JWT_SECRET must be set to a random secret of at least 32 characters in production.");
+  logError(
+    "server.startup.configuration_error",
+    new Error("JWT_SECRET must be set to a random secret of at least 32 characters in production.")
+  );
   process.exit(1);
 }
 
@@ -43,6 +50,6 @@ mongoose
     });
   })
   .catch((error) => {
-    console.error("Could not connect to MongoDB:", error.message);
+    logError("server.startup.database_connection_failed", error);
     process.exit(1);
   });

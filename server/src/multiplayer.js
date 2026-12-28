@@ -5,6 +5,7 @@ const Deck = require("./models/Deck");
 const User = require("./models/User");
 const { hydrateDeckCards } = require("./deckCards");
 const { jwtSecret } = require("./middleware/requireAuth");
+const { logError } = require("./logger");
 
 const rooms = new Map();
 const userRooms = new Map();
@@ -143,7 +144,7 @@ function priorityWindowDuration(flow) {
 
 function getRoomError(error, fallback) {
   if (error instanceof MultiplayerError) return error.message;
-  console.error(fallback, error);
+  logError("multiplayer.action_failed", error, { fallback });
   return fallback;
 }
 
@@ -1602,7 +1603,7 @@ function rememberPlayers(room) {
   if (ids.length !== 2) return;
   Promise.all(ids.map((id, index) =>
     User.updateOne({ _id: id }, { $addToSet: { recentOpponents: ids[1 - index] } })
-  )).catch((error) => console.error("Could not save recent opponents:", error));
+  )).catch((error) => logError("multiplayer.recent_opponents_save_failed", error));
 }
 
 function attachMultiplayer(io) {
@@ -1624,7 +1625,7 @@ function attachMultiplayer(io) {
       socket.data.player = { userId: user._id.toString(), username: user.username };
       return next();
     } catch (error) {
-      console.error("Could not authenticate multiplayer connection:", error);
+      logError("multiplayer.connection_authentication_failed", error);
       return next(new Error("Could not authenticate your connection."));
     }
   });
@@ -1711,7 +1712,12 @@ function attachMultiplayer(io) {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
       const player = room?.players[currentPlayer.userId];
-      if (!room || !player) return reply(ack, { ok: false, error: "That game can no longer be resumed." });
+      if (!room || !player) {
+        logError("multiplayer.room.resume_failed", !room ? "Room not found in active server state." : "Authenticated user is not a member of the room.", {
+          reason: !room ? "room_not_found" : "player_not_in_room"
+        });
+        return reply(ack, { ok: false, error: "That game can no longer be resumed." });
+      }
       player.socketId = socket.id;
       room.lastActivity = Date.now();
       userRooms.set(currentPlayer.userId, room.code);

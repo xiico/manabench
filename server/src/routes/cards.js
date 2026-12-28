@@ -3,6 +3,7 @@ const { createHash } = require("node:crypto");
 const { rateLimit } = require("express-rate-limit");
 const { normalizeScryfallCard } = require("../scryfallCard");
 const Card = require("../models/Card");
+const { logError } = require("../logger");
 const { insertMissingCardMetadata } = require("../deckCards");
 const { requireAuth } = require("../middleware/requireAuth");
 
@@ -217,7 +218,7 @@ router.post("/explain", requireAuth, explanationRateLimit, async (req, res, next
     });
     const payload = await response.json();
     if (!response.ok) {
-      console.error("OpenAI card explanation request failed:", {
+      logError("cards.explanation.provider_error", new Error(`OpenAI returned HTTP ${response.status}.`), {
         httpStatus: response.status,
         ...openAIResponseDiagnostics(response, payload)
       });
@@ -239,12 +240,12 @@ router.post("/explain", requireAuth, explanationRateLimit, async (req, res, next
       .map(item => item.text)
       .join("\n");
     if (typeof explanation !== "string" || !explanation.trim()) {
-      console.error("OpenAI card explanation response contained no text:", openAIResponseDiagnostics(response, payload));
+      logError("cards.explanation.empty_response", new Error("OpenAI returned no explanation text."), openAIResponseDiagnostics(response, payload));
       return res.status(502).json({ error: "The AI did not return a card explanation. Please try again." });
     }
     explanation = explanation.trim();
   } catch (error) {
-    console.error("OpenAI card explanation request failed:", error.message);
+    logError("cards.explanation.request_failed", error);
     return res.status(502).json({ error: "The AI explanation service is temporarily unavailable." });
   }
 
