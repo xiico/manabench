@@ -288,6 +288,16 @@ function beginStackPriority(game, playerId) {
   game.flow.stackResolutionReadyId = null;
 }
 
+function extendStackPriorityWindow(game, userId) {
+  const flow = game.flow;
+  if (flow.priorityKind !== "stack" || flow.priorityPlayerId !== userId ||
+    !flow.priorityDeadlineAt || flow.priorityWindowDurationOverrideMs) {
+    return;
+  }
+  flow.priorityWindowDurationOverrideMs = heldPriorityWindowMs;
+  flow.priorityDeadlineAt = Date.now() + heldPriorityWindowMs;
+}
+
 function passStackPriority(game, userId, now = Date.now()) {
   const nextPlayer = game.players.find((player) => player.userId !== userId);
   if (!nextPlayer) throw new Error("There is no opponent in this game.");
@@ -808,6 +818,7 @@ function applyAction(room, userId, action) {
   if (room.pendingUndo) throw new Error("A rewind request is pending.");
   if (!action || typeof action.type !== "string") throw new Error("Invalid game action.");
   const game = room.game;
+  const initialStackOrder = game.nextStackOrder;
   const player = playerState(room, userId);
   if (!player) throw new Error("You are not in that game.");
   const handSetupActions = ["opening-hand", "keep-hand"];
@@ -1520,6 +1531,8 @@ function applyAction(room, userId, action) {
     game.flow.stackResolutionReadyId = null;
   }
   if (action.type !== "flow-pass-priority" && action.type !== "flow-hold-priority") {
+    const addedStackItem = game.nextStackOrder > initialStackOrder;
+    if (!addedStackItem) extendStackPriorityWindow(game, userId);
     refreshPriorityWindow(room, userId);
   }
   recordGameHistory(room);

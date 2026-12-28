@@ -2392,13 +2392,16 @@ function getBattlefieldDropPosition(event) {
   };
   const centerX = event.clientX - (draggedCardOffset.value?.x || 0);
   const centerY = event.clientY - (draggedCardOffset.value?.y || 0);
-  return {
+  const position = {
     x: Math.round(clampCenter(((centerX - bounds.left) / bounds.width) * 100, bounds.width, cardWidth) * 100) / 100,
     y: Math.round(clampCenter(((centerY - bounds.top) / bounds.height) * 100, bounds.height, cardHeight) * 100) / 100
   };
+  return multiplayerMode.value && dropZone?.classList.contains("zone-opponent-battlefield")
+    ? { x: 100 - position.x, y: 100 - position.y }
+    : position;
 }
 
-function battlefieldEntryStyle(entry, index) {
+function battlefieldEntryStyle(entry, index, mirrored = false) {
   const draggedPosition = battlefieldPointerDrag.value?.dragging &&
     entry.cards.some((card) => card.gameId === battlefieldPointerDrag.value.gameId)
     ? battlefieldPointerDrag.value.position
@@ -2407,10 +2410,13 @@ function battlefieldEntryStyle(entry, index) {
     x: 8 + (index % 6) * 16,
     y: 20 + Math.floor(index / 6) * 28
   };
+  const displayPosition = mirrored
+    ? { x: 100 - position.x, y: 100 - position.y }
+    : position;
   return {
     position: "absolute",
-    left: `${position.x}%`,
-    top: `${position.y}%`,
+    left: `${displayPosition.x}%`,
+    top: `${displayPosition.y}%`,
     transform: "translate(-50%, -50%)"
   };
 }
@@ -2924,9 +2930,9 @@ function setLocalFormat(nextFormat) {
             Next step
           </button>
           <button
-            v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt && liveGameFlow.priorityPlayerId !== liveGameFlow.activePlayerId"
+            v-if="canPassLivePriority && liveGameFlow.priorityDeadlineAt && (liveGameFlow.priorityPlayerId !== liveGameFlow.activePlayerId || liveGameFlow.priorityKind === 'stack')"
             type="button"
-            :disabled="liveGameFlow.priorityHeld || isLiveFlowBusy || isUndoPending"
+            :disabled="(liveGameFlow.priorityHeld && liveGameFlow.priorityKind !== 'stack') || isLiveFlowBusy || isUndoPending"
             @click="submitLiveFlowAction('flow-hold-priority')"
           >
             Hold priority
@@ -3105,7 +3111,7 @@ function setLocalFormat(nextFormat) {
                 :role="entry.groupId ? 'group' : null"
                 :aria-label="entry.groupId ? `${entry.cards.length} grouped cards` : undefined"
                 :style="zone.key === 'opponent-battlefield'
-                  ? { ...battlefieldEntryStyle(entry, index), ...(entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : {}) }
+                  ? { ...battlefieldEntryStyle(entry, index, multiplayerMode), ...(entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : {}) }
                   : entry.groupId ? { '--stacked-card-count': entry.cards.length - 1 } : undefined"
               >
                 <article
@@ -3114,6 +3120,7 @@ function setLocalFormat(nextFormat) {
                   class="game-card opponent-game-card"
                   :class="{
                     'game-card-tapped': card.tapped,
+                    'opponent-perspective-card': multiplayerMode && zone.key === 'opponent-battlefield',
                     'is-touch-draggable': canPointerDragBattlefieldCard(card),
                     'is-newly-placed': newlyPlacedCardIds.has(card.gameId),
                     'is-group-selected': groupSelection === card.gameId,

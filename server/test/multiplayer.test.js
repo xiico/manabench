@@ -286,6 +286,49 @@ test("stack timeout auto-passes twice and resolves the top spell", () => {
   assert.equal(expirePriorityWindow(room, Date.now() + 5000), false);
 });
 
+test("a priority holder's game action extends the stack window and they can hold priority", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  room.game.flow.stepIndex = 3;
+
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const spell = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
+  applyAction(room, "alpha", { type: "move", gameId: spell.gameId, zone: "stack" });
+  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 30000);
+  assert.equal(publicState(room, "alpha").game.flow.priorityHeld, false);
+
+  const permanent = room.game.cards.find((card) => card.ownerId === "alpha" && card !== spell);
+  permanent.zone = "battlefield";
+  applyAction(room, "alpha", { type: "tap", gameId: permanent.gameId, tapped: true });
+  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 180000);
+  assert.equal(publicState(room, "alpha").game.flow.priorityHeld, true);
+  const autoExtendedDeadline = room.game.flow.priorityDeadlineAt;
+
+  room.game.flow.priorityDeadlineAt -= 10000;
+  const deadlineBeforeManualHold = room.game.flow.priorityDeadlineAt;
+  applyAction(room, "alpha", { type: "flow-hold-priority" });
+  assert.ok(room.game.flow.priorityDeadlineAt > deadlineBeforeManualHold);
+  const heldDeadline = room.game.flow.priorityDeadlineAt;
+
+  applyAction(room, "alpha", {
+    type: "stack-target",
+    gameId: spell.gameId,
+    targetId: "player:bravo"
+  });
+  assert.equal(publicState(room, "alpha").game.flow.priorityDurationMs, 180000);
+  assert.equal(publicState(room, "alpha").game.flow.priorityHeld, true);
+
+  applyAction(room, "alpha", {
+    type: "stack-target",
+    gameId: spell.gameId,
+    targetId: "player:alpha"
+  });
+  assert.equal(room.game.flow.priorityDeadlineAt, heldDeadline);
+});
+
 test("passing priority resolves each spell in order and prevents phase or turn progression", () => {
   const room = createRoom();
   room.players.alpha.deck.cards[0].quantity = 2;
