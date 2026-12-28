@@ -1,9 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const DeckGameResult = require("../src/models/DeckGameResult");
+const MultiplayerGame = require("../src/models/MultiplayerGame");
 const {
   applyAction,
   expirePriorityWindow,
   getUndoPreview,
+  makeGameResult,
+  persistGameResult,
   peekLibrary,
   persistedRoomData,
   publicState,
@@ -29,6 +33,7 @@ function createRoom() {
   ];
   return {
     code: "A1B2C3D4",
+    gameId: "game-1",
     status: "waiting",
     revision: 0,
     players: {
@@ -91,6 +96,94 @@ test("a commander format starts both players at 40 life", () => {
   startReadyGame(room);
 
   assert.deepEqual(room.game.players.map((player) => player.life), [40, 40]);
+});
+
+test("life below one closes the game and publishes the winner and loser", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.players.find((player) => player.userId === "alpha").life = 1;
+
+  applyAction(room, "alpha", { type: "life", amount: 0 });
+  assert.equal(room.status, "ready");
+
+  applyAction(room, "alpha", { type: "life", amount: -1 });
+
+  assert.equal(room.status, "closed");
+  assert.deepEqual(publicState(room, "bravo").result, {
+    outcome: "win",
+    winner: { id: "bravo", username: "Bravo", deckName: "Bravo deck" },
+    loser: { id: "alpha", username: "Alpha", deckName: "Alpha deck" }
+  });
+  assert.throws(() => applyAction(room, "bravo", { type: "life", amount: -1 }), /game is not ready/);
+});
+
+test("multiple players below one life are classified as a draw", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  for (const player of room.game.players) player.life = 0;
+
+  assert.deepEqual(makeGameResult(room), { outcome: "draw", winner: null, loser: null });
+});
+
+test("finishing a game records each deck result and removes its active database entry", async () => {
+  const room = createRoom();
+  room.players.alpha.deck._id = "deck-alpha";
+  room.players.bravo.deck._id = "deck-bravo";
+  startReadyGame(room);
+  room.game.players.find((player) => player.userId === "alpha").life = 1;
+  applyAction(room, "alpha", { type: "life", amount: -1 });
+
+  const originalBulkWrite = DeckGameResult.bulkWrite;
+  const originalDeleteOne = MultiplayerGame.deleteOne;
+  try {
+    let writes;
+    let removedFilter;
+    DeckGameResult.bulkWrite = async (operations, options) => {
+      assert.deepEqual(options, { ordered: false });
+      writes = operations;
+    };
+    MultiplayerGame.deleteOne = async (filter) => { removedFilter = filter; };
+
+    await persistGameResult(room);
+
+    assert.deepEqual(writes.map(({ updateOne }) => ({
+      filter: updateOne.filter,
+      result: updateOne.update.$setOnInsert.outcome
+    })), [
+      { filter: { gameId: room.gameId, deckId: "deck-alpha" }, result: "loss" },
+      { filter: { gameId: room.gameId, deckId: "deck-bravo" }, result: "win" }
+    ]);
+    assert.deepEqual(removedFilter, { code: room.code });
+  } finally {
+    DeckGameResult.bulkWrite = originalBulkWrite;
+    MultiplayerGame.deleteOne = originalDeleteOne;
+  }
+});
+
+test("combat damage below one life completes the game", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  const attacker = room.game.cards.find((card) => card.ownerId === "alpha");
+  attacker.zone = "combat";
+  attacker.controllerId = "alpha";
+  attacker.typeLine = "Creature";
+  attacker.power = "1";
+  attacker.attackTargetId = "player:bravo";
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  room.game.players.find((player) => player.userId === "bravo").life = 1;
+
+  applyAction(room, "alpha", {
+    type: "combat-damage",
+    gameId: attacker.gameId,
+    targetAmount: 1,
+    blockers: []
+  });
+
+  assert.equal(room.status, "closed");
+  assert.equal(room.result.winner.id, "alpha");
+  assert.equal(room.result.loser.id, "bravo");
 });
 
 test("a deck with a commander defaults to commander format and 40 life", () => {

@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const multiplayerGameSchema = new mongoose.Schema(
   {
     code: { type: String, required: true, unique: true },
+    gameId: { type: String },
     format: { type: String, required: true, enum: ["constructed", "commander"] },
     status: { type: String, required: true, enum: ["ready"] },
     players: { type: mongoose.Schema.Types.Mixed, required: true },

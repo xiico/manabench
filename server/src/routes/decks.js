@@ -1,6 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const Deck = require("../models/Deck");
+const DeckGameResult = require("../models/DeckGameResult");
 const Card = require("../models/Card");
 const User = require("../models/User");
 const { normalizeScryfallCard } = require("../scryfallCard");
@@ -14,10 +15,34 @@ router.get("/", async (req, res, next) => {
       .select("name status updatedAt cards.isCommander")
       .sort({ updatedAt: -1 })
       .lean();
-    return res.json(decks.map(({ cards = [], ...deck }) => ({
-      ...deck,
-      hasCommander: cards.some((card) => card.isCommander)
-    })));
+    const deckIds = decks.map((deck) => deck._id.toString());
+    const records = deckIds.length ? await DeckGameResult.aggregate([
+      { $match: { ownerId: req.userId, deckId: { $in: deckIds } } },
+      {
+        $group: {
+          _id: "$deckId",
+          wins: { $sum: { $cond: [{ $eq: ["$outcome", "win"] }, 1, 0] } },
+          losses: { $sum: { $cond: [{ $eq: ["$outcome", "loss"] }, 1, 0] } },
+          draws: { $sum: { $cond: [{ $eq: ["$outcome", "draw"] }, 1, 0] } }
+        }
+      }
+    ]) : [];
+    const recordByDeck = new Map(records.map((record) => [record._id, record]));
+    return res.json(decks.map(({ cards = [], ...deck }) => {
+      const totals = recordByDeck.get(deck._id.toString()) || { wins: 0, losses: 0, draws: 0 };
+      const games = totals.wins + totals.losses + totals.draws;
+      return {
+        ...deck,
+        hasCommander: cards.some((card) => card.isCommander),
+        record: {
+          wins: totals.wins,
+          losses: totals.losses,
+          draws: totals.draws,
+          games,
+          winRate: games ? totals.wins / games : null
+        }
+      };
+    }));
   } catch (error) {
     return next(error);
   }

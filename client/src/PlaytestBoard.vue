@@ -18,6 +18,8 @@ const multiplayerMode = ref(false);
 const multiplayerSocket = ref(null);
 const multiplayerRoom = ref(null);
 const liveDialog = ref(null);
+const gameResultDialog = ref(null);
+const gameResult = ref(null);
 const lifeHistoryDialog = ref(null);
 const lifeHistory = ref([]);
 const cardExplanationDialog = ref(null);
@@ -931,6 +933,11 @@ function applyLiveRoomState(room) {
   }
 
   if (room.status === "closed") {
+    if (room.result && gameResult.value?.roomCode !== room.code) {
+      gameResult.value = { ...room.result, roomCode: room.code };
+      emit("game-result");
+      nextTick(() => gameResultDialog.value?.showModal());
+    }
     liveUndoPreview.value = null;
     liveUndoPreviewCode.value = "";
     undoActionCount.value = 0;
@@ -942,7 +949,7 @@ function applyLiveRoomState(room) {
     lastConfirmedLiveRoomCode = "";
     liveDialog.value?.close();
     restoreSoloGame();
-    opponentError.value = "The online game has ended.";
+    if (!room.result) opponentError.value = "The online game has ended.";
     return;
   }
 
@@ -1110,6 +1117,11 @@ function closeOnlineLobby() {
   if (multiplayerRoom.value) return;
   multiplayerMode.value = false;
   liveDialog.value?.close();
+}
+
+function dismissGameResult() {
+  gameResultDialog.value?.close();
+  gameResult.value = null;
 }
 
 async function createLiveRoom() {
@@ -4054,6 +4066,21 @@ function setLocalFormat(nextFormat) {
           <img :src="hoveredCardPreview.imageUrl" alt="" />
         </div>
         <button type="button" class="online-cancel-button" :disabled="isCreatingToken" @click="tokenDialog?.close()">Cancel</button>
+      </div>
+    </dialog>
+
+    <dialog ref="gameResultDialog" class="game-result-dialog" @cancel.prevent>
+      <div class="game-result-content">
+        <p class="player-kicker">ONLINE PLAYTEST COMPLETE</p>
+        <h2>{{ gameResult?.outcome === "draw" ? "Draw" : "Game over" }}</h2>
+        <template v-if="gameResult?.outcome === 'draw'">
+          <p>Both players fell below 1 life.</p>
+        </template>
+        <template v-else-if="gameResult">
+          <p><strong>Winner:</strong> {{ gameResult.winner.username }} · {{ gameResult.winner.deckName }}</p>
+          <p><strong>Loser:</strong> {{ gameResult.loser.username }} · {{ gameResult.loser.deckName }}</p>
+        </template>
+        <button type="button" @click="dismissGameResult">Continue playtesting</button>
       </div>
     </dialog>
 

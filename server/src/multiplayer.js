@@ -2,6 +2,7 @@ const { randomBytes, randomInt, randomUUID } = require("node:crypto");
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const Deck = require("./models/Deck");
+const DeckGameResult = require("./models/DeckGameResult");
 const MultiplayerGame = require("./models/MultiplayerGame");
 const User = require("./models/User");
 const { hydrateDeckCards } = require("./deckCards");
@@ -146,6 +147,7 @@ function restoreGameHistoryEntry(entry) {
 function persistedRoomData(room) {
   return {
     code: room.code,
+    gameId: room.gameId,
     format: room.game.format,
     status: room.status,
     players: Object.fromEntries(Object.values(room.players).map((player) => [player.userId, {
@@ -161,6 +163,45 @@ function persistedRoomData(room) {
   };
 }
 
+function makeGameResult(room) {
+  const eliminated = room.game.players.filter((player) => player.life < 1);
+  if (!eliminated.length) return null;
+  const resultPlayer = (player) => ({
+    id: player.userId,
+    username: room.players[player.userId]?.username || player.username,
+    deckName: room.players[player.userId]?.deck?.name || player.deckName
+  });
+  if (eliminated.length > 1) return { outcome: "draw", winner: null, loser: null };
+  const loser = eliminated[0];
+  const winner = room.game.players.find((player) => player.userId !== loser.userId);
+  return {
+    outcome: "win",
+    winner: resultPlayer(winner),
+    loser: resultPlayer(loser)
+  };
+}
+
+async function persistGameResult(room) {
+  const gameId = room.gameId || room.code;
+  const writes = room.game.players.flatMap((player) => {
+    const roomPlayer = room.players[player.userId];
+    const deckId = roomPlayer?.deck?._id?.toString();
+    if (!deckId) return [];
+    const outcome = room.result.outcome === "draw"
+      ? "draw"
+      : room.result.winner.id === player.userId ? "win" : "loss";
+    return [{
+      updateOne: {
+        filter: { gameId, deckId },
+        update: { $setOnInsert: { gameId, roomCode: room.code, deckId, ownerId: player.userId, outcome } },
+        upsert: true
+      }
+    }];
+  });
+  if (writes.length) await DeckGameResult.bulkWrite(writes, { ordered: false });
+  await MultiplayerGame.deleteOne({ code: room.code });
+}
+
 function restorePersistedRoom(record, now = Date.now()) {
   const players = {};
   for (const [userId, player] of Object.entries(record.players || {})) {
@@ -168,9 +209,11 @@ function restorePersistedRoom(record, now = Date.now()) {
   }
   return {
     code: record.code,
+    gameId: record.gameId || randomUUID(),
     format: record.format,
     players,
     status: record.status,
+    result: null,
     game: restoreGameHistoryEntry(record.gameState),
     gameHistory: record.gameHistory || [],
     pendingUndo: record.pendingUndo || null,
@@ -194,6 +237,8 @@ async function persistGameRoom(room) {
 function captureRoomState(room) {
   return {
     game: room.game ? cloneGameState(room.game) : null,
+    status: room.status,
+    result: room.result || null,
     gameHistory: [...room.gameHistory],
     pendingUndo: room.pendingUndo ? { ...room.pendingUndo } : null,
     revision: room.revision,
@@ -203,6 +248,8 @@ function captureRoomState(room) {
 
 function restoreRoomState(room, state) {
   room.game = state.game;
+  room.status = state.status;
+  room.result = state.result;
   room.gameHistory = state.gameHistory;
   room.pendingUndo = state.pendingUndo;
   room.revision = state.revision;
@@ -225,7 +272,8 @@ async function persistMutation(room, mutation) {
   }
   if (room.revision === previous.revision) return;
   try {
-    await persistGameRoom(room);
+    if (room.result) await persistGameResult(room);
+    else await persistGameRoom(room);
   } catch (error) {
     restoreRoomState(room, previous);
     throw new GamePersistenceError(error);
@@ -600,6 +648,7 @@ function publicState(room, viewerId) {
     code: room.code,
     status: room.status,
     revision: room.revision,
+    result: room.result || null,
     format: room.format || room.game.format,
     players: snapshot.players,
     game: snapshot.game ? {
@@ -1669,6 +1718,8 @@ function applyAction(room, userId, action) {
   }
   room.revision += 1;
   room.lastActivity = Date.now();
+  room.result = makeGameResult(room);
+  if (room.result) room.status = "closed";
 }
 
 function roomSummary(room, viewerId) {
@@ -1801,9 +1852,11 @@ function attachMultiplayer(io) {
         const player = { ...currentPlayer, socketId: socket.id, deck };
         const room = {
           code,
+          gameId: randomUUID(),
           format,
           players: { [currentPlayer.userId]: player },
           status: "waiting",
+          result: null,
           game: null,
           gameHistory: [],
           pendingUndo: null,
@@ -1932,6 +1985,15 @@ function attachMultiplayer(io) {
       try {
         await queueRoomMutation(room, async () => {
           await persistMutation(room, () => applyAction(room, currentPlayer.userId, action));
+          if (room.status === "closed") {
+            clearPriorityTimer(room);
+            reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
+            broadcastRoom(io, room);
+            for (const player of Object.values(room.players)) userRooms.delete(player.userId);
+            io.in(room.code).socketsLeave(room.code);
+            rooms.delete(room.code);
+            return;
+          }
           syncPriorityTimer(io, room);
           reply(ack, { ok: true });
           broadcastRoom(io, room);
@@ -2086,6 +2148,8 @@ function attachMultiplayer(io) {
 module.exports = {
   attachMultiplayer,
   applyAction,
+  makeGameResult,
+  persistGameResult,
   expirePriorityWindow,
   getUndoPreview,
   peekLibrary,

@@ -85,6 +85,7 @@ const isLoadingDeckPreview = ref(false);
 const totalCards = computed(() => cards.value.reduce((sum, card) => sum + card.quantity, 0));
 const uniqueCards = computed(() => cards.value.length);
 const commanderCount = computed(() => cards.value.filter(card => card.isCommander).length);
+const activeDeckRecord = computed(() => decks.value.find(deck => deck._id === activeDeckId.value)?.record);
 const shareUrl = computed(() => `${window.location.origin}/decks/${activeDeckId.value}`);
 const canChangePrint = computed(() => Boolean(
   user.value && activeDeckId.value && previewDeckCard.value && cards.value.includes(previewDeckCard.value)
@@ -601,6 +602,7 @@ async function copyDeckToCollection(deckId) {
     :local-player="user"
     :is-authenticated="Boolean(user)"
     @exit="playtestDeck = null"
+    @game-result="loadDecks"
   />
   <div v-else class="page-shell">
     <header class="topbar">
@@ -733,6 +735,12 @@ async function copyDeckToCollection(deckId) {
             <div><strong>{{ totalCards }}</strong><span>CARDS</span></div>
             <span class="stats-divider"></span>
             <div><strong>{{ uniqueCards }}</strong><span>UNIQUE</span></div>
+          </div>
+
+          <div v-if="activeDeckRecord" class="deck-record-summary" aria-label="Online playtest record">
+            <span>ONLINE PLAYTEST RECORD</span>
+            <strong>{{ activeDeckRecord.wins }}–{{ activeDeckRecord.losses }}–{{ activeDeckRecord.draws }}</strong>
+            <small>{{ activeDeckRecord.winRate === null ? "No games played" : `${Math.round(activeDeckRecord.winRate * 100)}% win rate` }}</small>
           </div>
 
           <div v-if="isLoadingSavedDeck" class="deck-empty deck-loading" role="status" aria-live="polite">
