@@ -1257,7 +1257,10 @@ function applyAction(room, userId, action) {
       );
       const movingMembers = isAttachedCard ? [card] : members;
       const movingFromStack = movingMembers.some((member) => member.zone === "stack");
-      const destination = opponentBattlefield ? "battlefield" : action.zone;
+      const requestedDestination = opponentBattlefield ? "battlefield" : action.zone;
+      const destination = card.zone === "command" && requestedDestination === "battlefield"
+        ? "stack"
+        : requestedDestination;
       for (const member of movingMembers) {
         if (["battlefield", "combat"].includes(destination) && isInstantOrSorcery(member)) {
           throw new Error("Instants and sorceries cannot be moved to play areas.");
@@ -1847,6 +1850,17 @@ function attachMultiplayer(io) {
       } finally {
         if (reserved) pendingRoomUsers.delete(currentPlayer.userId);
       }
+    });
+
+    socket.on("room:find-active", (payload = {}, ack) => {
+      const roomCode = userRooms.get(currentPlayer.userId);
+      const room = rooms.get(roomCode);
+      const player = room?.players[currentPlayer.userId];
+      if (!room || room.status === "closed" || !player) {
+        if (roomCode) userRooms.delete(currentPlayer.userId);
+        return reply(ack, { ok: true, room: null });
+      }
+      reply(ack, { ok: true, room: roomSummary(room, currentPlayer.userId) });
     });
 
     socket.on("room:resume", async (payload = {}, ack) => {

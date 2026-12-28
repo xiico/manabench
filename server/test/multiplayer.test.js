@@ -255,6 +255,27 @@ test("spells use the shared stack, land cards play directly, and instants stay o
   assert.equal(land.zone, "battlefield");
 });
 
+test("moving a commander from the command zone to the battlefield casts it onto the stack", () => {
+  const room = createRoom();
+  room.players.alpha.deck.cards[0].isCommander = true;
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  room.game.flow.stepIndex = 3;
+
+  const commander = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "command");
+  applyAction(room, "alpha", { type: "move", gameId: commander.gameId, zone: "battlefield" });
+
+  assert.equal(commander.zone, "stack");
+  assert.equal(room.game.flow.priorityKind, "stack");
+  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
+  applyAction(room, "bravo", { type: "flow-pass-priority" });
+
+  assert.equal(commander.zone, "battlefield");
+});
+
 test("stack timeout auto-passes twice and resolves the top spell", () => {
   const room = createRoom();
   startReadyGame(room);

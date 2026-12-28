@@ -52,6 +52,7 @@ const canBeginLibraryAction = computed(() => Number.isInteger(libraryLookCount.v
   libraryLookCount.value >= 1 && libraryLookCount.value <= library.value.length);
 const liveInviteCode = ref("");
 const liveRoomCode = ref("");
+const resumableRoom = ref(null);
 const liveDeckId = ref("");
 const liveFormat = ref("constructed");
 const isLiveConnected = ref(false);
@@ -910,6 +911,7 @@ function applyLiveRoomState(room) {
     cardsDrawnThisTurn.value = 0;
   }
   liveRoomCode.value = room.code;
+  resumableRoom.value = null;
 
   const pendingPreview = room.game?.undo?.pending?.preview;
   if (room.code !== liveZoneRoomCode) {
@@ -1026,6 +1028,16 @@ function emitLive(event, payload) {
   });
 }
 
+async function findActiveLiveRoom() {
+  try {
+    const response = await emitLive("room:find-active", {});
+    resumableRoom.value = response.room;
+    if (response.room) opponentError.value = "";
+  } catch (caught) {
+    opponentError.value = caught.message;
+  }
+}
+
 function connectMultiplayer() {
   if (multiplayerSocket.value?.connected) return Promise.resolve();
   if (liveConnectionPromise) return liveConnectionPromise;
@@ -1048,7 +1060,10 @@ function connectMultiplayer() {
           sessionStorage.removeItem(liveSessionKey);
           liveRoomCode.value = "";
           opponentError.value = caught.message;
+          await findActiveLiveRoom();
         }
+      } else {
+        await findActiveLiveRoom();
       }
       if (connecting) {
         connecting = false;
@@ -1125,6 +1140,23 @@ async function joinLiveRoom() {
     await emitLive("room:join", { code });
   } catch (caught) {
     opponentError.value = caught.message;
+    if (caught.message === "You are already in this game. Reconnect instead.") {
+      await findActiveLiveRoom();
+    }
+  } finally {
+    isLiveBusy.value = false;
+  }
+}
+
+async function reconnectLiveRoom() {
+  if (!resumableRoom.value || isLiveBusy.value) return;
+  isLiveBusy.value = true;
+  opponentError.value = "";
+  try {
+    await emitLive("room:resume", { code: resumableRoom.value.code });
+  } catch (caught) {
+    opponentError.value = caught.message;
+    resumableRoom.value = null;
   } finally {
     isLiveBusy.value = false;
   }
@@ -1595,6 +1627,23 @@ function closeCardActionMenu(event) {
   if (event.type === "click" &&
     (event.target.closest?.("summary") || !event.target.closest?.("button"))) return;
   details.open = false;
+}
+
+function handleCardAction(card, event) {
+  const action = event.target.value;
+  event.target.value = "";
+  if (!action) return;
+
+  if (action === "explain") {
+    explainCard(card, event);
+  } else if (action === "activate") {
+    activateAbility(card);
+    closeCardActionMenu(event);
+  } else if (action === "group") {
+    selectCardForGrouping(card, event);
+  } else if (action === "ungroup") {
+    ungroupCard(card, event);
+  }
 }
 
 onBeforeUnmount(() => {
@@ -2239,6 +2288,10 @@ function millOpponentCard() {
 }
 
 function moveCard(card, zone, position = null) {
+  if (isCommandZone(card.zone) && isBattlefieldZone(zone)) {
+    zone = "stack";
+    position = null;
+  }
   if (zone === "stack" && isHandZone(card.zone) && isBattleCard(card) && !card.defenderId) {
     combatError.value = "Choose a defender for this Battle before casting it.";
     return;
@@ -3185,7 +3238,20 @@ function setLocalFormat(nextFormat) {
                   </button>
                   <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                     <summary aria-label="Opponent card actions">•••</summary>
-                    <button v-if="!card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="isExplainingCard" @click="explainCard(card, $event)">Explain rules</button>
+                    <select
+                      v-if="(!card.faceDown && hasOracleText(card)) || isBattlefieldZone(card.zone) || card.groupId"
+                      class="tap-button"
+                      aria-label="Choose action"
+                      @change="handleCardAction(card, $event)"
+                    >
+                      <option value="" disabled>Choose action…</option>
+                      <option v-if="!card.faceDown && hasOracleText(card)" value="explain" :disabled="isExplainingCard">Explain rules</option>
+                      <option v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" value="activate" :disabled="!canUseLiveGameActions">Activate ability</option>
+                      <option v-if="isBattlefieldZone(card.zone)" value="group" :disabled="!canUseLiveGameActions">
+                        {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
+                      </option>
+                      <option v-if="card.groupId" value="ungroup" :disabled="!canUseLiveGameActions">Ungroup</option>
+                    </select>
                     <label v-if="isBattleCard(card) && (isHandZone(card.zone) || card.zone === 'stack')" :for="`battle-defender-${card.gameId}`">Battle defender</label>
                     <select
                       v-if="isBattleCard(card) && (isHandZone(card.zone) || card.zone === 'stack')"
@@ -3197,7 +3263,6 @@ function setLocalFormat(nextFormat) {
                       <option value="">Choose a defender…</option>
                       <option v-for="defender in battleDefenderOptions(card)" :key="defender.id" :value="defender.id">{{ defender.label }}</option>
                     </select>
-                    <button v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="activateAbility(card); closeCardActionMenu($event)">Activate ability</button>
                     <span v-if="isEnchantment(card) && card.zone !== 'stack' && card.stackTargetId">Target: {{ stackTargetLabel(card) }}</span>
                     <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
                     <select
@@ -3246,10 +3311,6 @@ function setLocalFormat(nextFormat) {
                     >
                       {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                     </button>
-                    <button v-if="isBattlefieldZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
-                      {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
-                    </button>
-                    <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
                     <label v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                     <select
                       v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1"
@@ -3551,7 +3612,20 @@ function setLocalFormat(nextFormat) {
                 </button>
                 <details v-if="!multiplayerMode || card.owner === 'local' || card.zone === 'stack'" class="game-card-tools" :class="{ 'has-combat-controls': isCombatZone(card.zone) && (card.attackTargetId || card.blockedAttackerId) }" @click="closeCardActionMenu">
                   <summary aria-label="Card actions">•••</summary>
-                  <button v-if="!card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="isExplainingCard" @click="explainCard(card, $event)">Explain rules</button>
+                  <select
+                    v-if="(!card.faceDown && hasOracleText(card)) || isBattlefieldZone(card.zone) || card.groupId"
+                    class="tap-button"
+                    aria-label="Choose action"
+                    @change="handleCardAction(card, $event)"
+                  >
+                    <option value="" disabled>Choose action…</option>
+                    <option v-if="!card.faceDown && hasOracleText(card)" value="explain" :disabled="isExplainingCard">Explain rules</option>
+                    <option v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" value="activate" :disabled="!canUseLiveGameActions">Activate ability</option>
+                    <option v-if="isBattlefieldZone(card.zone)" value="group" :disabled="!canUseLiveGameActions">
+                      {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
+                    </option>
+                    <option v-if="card.groupId" value="ungroup" :disabled="!canUseLiveGameActions">Ungroup</option>
+                  </select>
                   <label v-if="isBattleCard(card) && (isHandZone(card.zone) || card.zone === 'stack')" :for="`battle-defender-${card.gameId}`">Battle defender</label>
                   <select
                     v-if="isBattleCard(card) && (isHandZone(card.zone) || card.zone === 'stack')"
@@ -3563,7 +3637,6 @@ function setLocalFormat(nextFormat) {
                     <option value="">Choose a defender…</option>
                     <option v-for="defender in battleDefenderOptions(card)" :key="defender.id" :value="defender.id">{{ defender.label }}</option>
                   </select>
-                  <button v-if="isPlayArea(card.zone) && !card.faceDown && hasOracleText(card)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="activateAbility(card); closeCardActionMenu($event)">Activate ability</button>
                   <span v-if="isEnchantment(card) && card.zone !== 'stack' && card.stackTargetId">Target: {{ stackTargetLabel(card) }}</span>
                   <label v-if="isCombatZone(card.zone) && combatCreature(card) && activeCombatOwner === sideOfCard(card)" :for="`attack-target-${card.gameId}`">Attack target</label>
                   <select
@@ -3612,10 +3685,6 @@ function setLocalFormat(nextFormat) {
                   >
                     {{ card.faceDown ? "Turn face up" : "Turn face down" }}
                   </button>
-                  <button v-if="isBattlefieldZone(card.zone)" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="selectCardForGrouping(card, $event)">
-                    {{ groupSelection === card.gameId ? "Cancel group selection" : groupSelection ? "Group with selected card" : "Select to group" }}
-                  </button>
-                  <button v-if="card.groupId" class="tap-button" type="button" :disabled="!canUseLiveGameActions" @click="ungroupCard(card, $event)">Ungroup</button>
                   <label v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1" :for="`face-${card.gameId}`">Show face</label>
                   <select
                     v-if="(isPlayArea(card.zone) || isHandZone(card.zone)) && !card.faceDown && card.faces?.length > 1"
@@ -3995,6 +4064,12 @@ function setLocalFormat(nextFormat) {
         <p class="online-player-name">Playing as <strong>{{ localPlayer?.username }}</strong></p>
 
         <template v-if="!multiplayerRoom">
+          <div v-if="resumableRoom" class="online-room-status">
+            <p>You already have an active online game.</p>
+            <button type="button" :disabled="!isLiveConnected || isLiveBusy" @click="reconnectLiveRoom">
+              {{ isLiveBusy ? "Reconnecting…" : `Reconnect to room ${resumableRoom.code}` }}
+            </button>
+          </div>
           <label for="online-format">Game format</label>
           <select id="online-format" v-model="liveFormat">
             <option value="constructed">Constructed</option>
