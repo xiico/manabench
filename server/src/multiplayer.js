@@ -2,6 +2,7 @@ const { randomBytes, randomInt, randomUUID } = require("node:crypto");
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const Deck = require("./models/Deck");
+const MultiplayerGame = require("./models/MultiplayerGame");
 const User = require("./models/User");
 const { hydrateDeckCards } = require("./deckCards");
 const { jwtSecret } = require("./middleware/requireAuth");
@@ -11,10 +12,10 @@ const rooms = new Map();
 const userRooms = new Map();
 const pendingRoomUsers = new Set();
 const roomLifetimeMs = 2 * 60 * 60 * 1000;
+const maxGameHistoryEntries = 5;
 const phasePriorityWindowMs = 5000;
 const stackPriorityWindowMs = 30000;
 const heldPriorityWindowMs = 3 * 60 * 1000;
-const maxGameHistoryEntries = 101;
 const playableZones = new Set(["hand", "stack", "battlefield", "combat", "graveyard", "exile", "command", "library"]);
 const cardAttributeZones = new Set(["battlefield", "combat"]);
 const faceChangeZones = new Set(["hand", ...cardAttributeZones]);
@@ -38,6 +39,11 @@ const flowSteps = [
 ];
 
 class MultiplayerError extends Error {}
+class GamePersistenceError extends Error {
+  constructor(cause) {
+    super("Could not save the latest game state.", { cause });
+  }
+}
 
 function isValidCounterName(name, kind) {
   if (!counterKinds.has(kind)) return false;
@@ -123,9 +129,9 @@ function makeGameHistoryEntry(game) {
   return { game: snapshot, priorityRemainingMs };
 }
 
-function recordGameHistory(room) {
+function recordGameHistory(room, game = room.game) {
   room.gameHistory ||= [];
-  room.gameHistory.push(makeGameHistoryEntry(room.game));
+  room.gameHistory.push(makeGameHistoryEntry(game));
   if (room.gameHistory.length > maxGameHistoryEntries) room.gameHistory.shift();
 }
 
@@ -135,6 +141,120 @@ function restoreGameHistoryEntry(entry) {
     game.flow.priorityDeadlineAt = Date.now() + entry.priorityRemainingMs;
   }
   return game;
+}
+
+function persistedRoomData(room) {
+  return {
+    code: room.code,
+    format: room.game.format,
+    status: room.status,
+    players: Object.fromEntries(Object.values(room.players).map((player) => [player.userId, {
+      userId: player.userId,
+      username: player.username,
+      deck: player.deck
+    }])),
+    gameState: makeGameHistoryEntry(room.game),
+    gameHistory: room.gameHistory,
+    pendingUndo: room.pendingUndo,
+    revision: room.revision,
+    lastActivity: new Date(room.lastActivity)
+  };
+}
+
+function restorePersistedRoom(record, now = Date.now()) {
+  const players = {};
+  for (const [userId, player] of Object.entries(record.players || {})) {
+    players[userId] = { ...player, socketId: null };
+  }
+  return {
+    code: record.code,
+    format: record.format,
+    players,
+    status: record.status,
+    game: restoreGameHistoryEntry(record.gameState),
+    gameHistory: record.gameHistory || [],
+    pendingUndo: record.pendingUndo || null,
+    priorityTimer: null,
+    priorityTimerDeadline: null,
+    revision: record.revision,
+    lastActivity: new Date(record.lastActivity).getTime() || now,
+    mutationQueue: Promise.resolve()
+  };
+}
+
+async function persistGameRoom(room) {
+  if (!room.game?.flow.started) return;
+  await MultiplayerGame.updateOne(
+    { code: room.code },
+    { $set: persistedRoomData(room) },
+    { upsert: true }
+  );
+}
+
+function captureRoomState(room) {
+  return {
+    game: room.game ? cloneGameState(room.game) : null,
+    gameHistory: [...room.gameHistory],
+    pendingUndo: room.pendingUndo ? { ...room.pendingUndo } : null,
+    revision: room.revision,
+    lastActivity: room.lastActivity
+  };
+}
+
+function restoreRoomState(room, state) {
+  room.game = state.game;
+  room.gameHistory = state.gameHistory;
+  room.pendingUndo = state.pendingUndo;
+  room.revision = state.revision;
+  room.lastActivity = state.lastActivity;
+}
+
+function queueRoomMutation(room, mutation) {
+  const pending = (room.mutationQueue || Promise.resolve()).then(mutation);
+  room.mutationQueue = pending.catch(() => undefined);
+  return pending;
+}
+
+async function persistMutation(room, mutation) {
+  const previous = captureRoomState(room);
+  try {
+    mutation();
+  } catch (error) {
+    restoreRoomState(room, previous);
+    throw error;
+  }
+  if (room.revision === previous.revision) return;
+  try {
+    await persistGameRoom(room);
+  } catch (error) {
+    restoreRoomState(room, previous);
+    throw new GamePersistenceError(error);
+  }
+}
+
+function replyToMutationError(error, ack, fallback) {
+  if (error instanceof GamePersistenceError) {
+    logError("multiplayer.game_state_save_failed", error.cause);
+    if (typeof ack === "function") {
+      ack({ ok: false, error: "The game update was not saved. Please try again." });
+    }
+    return;
+  }
+  if (typeof ack === "function") ack({ ok: false, error: error.message || fallback });
+}
+
+async function restoreActiveGames(io, now = Date.now()) {
+  const expiredBefore = new Date(now - roomLifetimeMs);
+  const [activeGames] = await Promise.all([
+    MultiplayerGame.find({ lastActivity: { $gte: expiredBefore } }).lean(),
+    MultiplayerGame.deleteMany({ lastActivity: { $lt: expiredBefore } })
+  ]);
+  for (const record of activeGames) {
+    const room = restorePersistedRoom(record, now);
+    rooms.set(room.code, room);
+    for (const userId of Object.keys(room.players)) userRooms.set(userId, room.code);
+    syncPriorityTimer(io, room);
+  }
 }
 
 function priorityWindowDuration(flow) {
@@ -241,7 +361,6 @@ function startGame(room) {
   };
   room.gameHistory = [];
   room.pendingUndo = null;
-  recordGameHistory(room);
   room.status = "ready";
 }
 
@@ -367,7 +486,6 @@ function expirePriorityWindow(room, now = Date.now()) {
   } else {
     advanceFlowStep(room.game);
   }
-  recordGameHistory(room);
   room.revision += 1;
   room.lastActivity = now;
   return true;
@@ -487,7 +605,7 @@ function publicState(room, viewerId) {
     game: snapshot.game ? {
       ...snapshot.game,
       undo: {
-        available: Math.max(0, (room.gameHistory?.length || 1) - 1),
+        available: room.gameHistory?.length || 0,
         pending: room.pendingUndo ? {
           requestedBy: room.pendingUndo.requestedBy,
           requesterName: room.players[room.pendingUndo.requestedBy]?.username || "Opponent",
@@ -507,13 +625,13 @@ function getUndoPreview(room, userId, actionCount) {
   if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
   if (room.pendingUndo) throw new Error("A rewind request is already pending.");
   if (room.game.flow.activePlayerId !== userId) throw new Error("Only the active player can preview a rewind.");
-  const available = Math.max(0, (room.gameHistory?.length || 1) - 1);
+  const available = room.gameHistory?.length || 0;
   if (!Number.isInteger(actionCount) || actionCount < 1 || actionCount > available) {
     throw new Error("Choose a valid number of actions to rewind.");
   }
   return {
     revision: room.revision,
-    ...publicGameSnapshot(room, room.gameHistory[room.gameHistory.length - 1 - actionCount].game, userId)
+    ...publicGameSnapshot(room, room.gameHistory[room.gameHistory.length - actionCount].game, userId)
   };
 }
 
@@ -697,7 +815,7 @@ function requestUndo(room, userId, actionCount) {
   if (!room.game || room.status !== "ready") throw new Error("The game is not ready.");
   if (room.pendingUndo) throw new Error("A rewind request is already pending.");
   if (room.game.flow.activePlayerId !== userId) throw new Error("Only the active player can request a rewind.");
-  const available = Math.max(0, (room.gameHistory?.length || 1) - 1);
+  const available = room.gameHistory?.length || 0;
   if (!Number.isInteger(actionCount) || actionCount < 1 || actionCount > available) {
     throw new Error("Choose a valid number of actions to rewind.");
   }
@@ -708,7 +826,7 @@ function requestUndo(room, userId, actionCount) {
     requestedBy: userId,
     opponentId,
     actionCount,
-    targetIndex: room.gameHistory.length - 1 - actionCount,
+    targetIndex: room.gameHistory.length - actionCount,
     priorityRemainingMs: deadline ? Math.max(0, deadline - Date.now()) : null
   };
   room.game.flow.priorityDeadlineAt = null;
@@ -724,7 +842,7 @@ function respondToUndo(room, userId, accept) {
 
   if (accept) {
     room.game = restoreGameHistoryEntry(room.gameHistory[pending.targetIndex]);
-    room.gameHistory = room.gameHistory.slice(0, pending.targetIndex + 1);
+    room.gameHistory = room.gameHistory.slice(0, pending.targetIndex);
   } else if (pending.priorityRemainingMs !== null) {
     room.game.flow.priorityDeadlineAt = Date.now() + pending.priorityRemainingMs;
   }
@@ -820,6 +938,11 @@ function applyAction(room, userId, action) {
   if (!action || typeof action.type !== "string") throw new Error("Invalid game action.");
   const game = room.game;
   const initialStackOrder = game.nextStackOrder;
+  const gameWasStarted = game.flow.started;
+  const previousGame = gameWasStarted &&
+    !["flow-pass-priority", "flow-hold-priority"].includes(action.type)
+    ? cloneGameState(game)
+    : null;
   const player = playerState(room, userId);
   if (!player) throw new Error("You are not in that game.");
   const handSetupActions = ["opening-hand", "keep-hand"];
@@ -1536,7 +1659,11 @@ function applyAction(room, userId, action) {
     if (!addedStackItem) extendStackPriorityWindow(game, userId);
     refreshPriorityWindow(room, userId);
   }
-  recordGameHistory(room);
+  if (!gameWasStarted && game.flow.started) {
+    room.gameHistory = [];
+  } else if (previousGame) {
+    recordGameHistory(room, previousGame);
+  }
   room.revision += 1;
   room.lastActivity = Date.now();
 }
@@ -1588,12 +1715,25 @@ function syncPriorityTimer(io, room) {
   room.priorityTimer = setTimeout(() => {
     room.priorityTimer = null;
     room.priorityTimerDeadline = null;
-    if (expirePriorityWindow(room)) {
+    queueRoomMutation(room, async () => {
+      const previous = captureRoomState(room);
+      if (!expirePriorityWindow(room)) {
+        syncPriorityTimer(io, room);
+        return;
+      }
+      try {
+        await persistGameRoom(room);
+      } catch (error) {
+        restoreRoomState(room, previous);
+        clearPriorityTimer(room);
+        logError("multiplayer.game_state_save_failed", error, { roomCode: room.code });
+        return;
+      }
       broadcastRoom(io, room);
       syncPriorityTimer(io, room);
-    } else {
-      syncPriorityTimer(io, room);
-    }
+    }).catch((error) => {
+      logError("multiplayer.priority_timeout_failed", error, { roomCode: room.code });
+    });
   }, Math.max(0, deadline - Date.now()));
   room.priorityTimer.unref();
 }
@@ -1667,7 +1807,8 @@ function attachMultiplayer(io) {
           priorityTimer: null,
           priorityTimerDeadline: null,
           revision: 0,
-          lastActivity: Date.now()
+          lastActivity: Date.now(),
+          mutationQueue: Promise.resolve()
         };
         rooms.set(code, room);
         userRooms.set(currentPlayer.userId, code);
@@ -1718,12 +1859,28 @@ function attachMultiplayer(io) {
         });
         return reply(ack, { ok: false, error: "That game can no longer be resumed." });
       }
-      player.socketId = socket.id;
-      room.lastActivity = Date.now();
-      userRooms.set(currentPlayer.userId, room.code);
-      await socket.join(room.code);
-      reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
-      broadcastRoom(io, room);
+      try {
+        await queueRoomMutation(room, async () => {
+          const oldSocketId = player.socketId;
+          const oldLastActivity = room.lastActivity;
+          player.socketId = socket.id;
+          room.lastActivity = Date.now();
+          try {
+            await persistGameRoom(room);
+          } catch (error) {
+            player.socketId = oldSocketId;
+            room.lastActivity = oldLastActivity;
+            throw new GamePersistenceError(error);
+          }
+          userRooms.set(currentPlayer.userId, room.code);
+          await socket.join(room.code);
+          syncPriorityTimer(io, room);
+          reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
+          broadcastRoom(io, room);
+        });
+      } catch (error) {
+        replyToMutationError(error, ack, "Could not resume that game.");
+      }
     });
 
     socket.on("room:select-deck", async (payload = {}, ack) => {
@@ -1751,35 +1908,41 @@ function attachMultiplayer(io) {
       }
     });
 
-    socket.on("game:action", (payload = {}, ack) => {
+    socket.on("game:action", async (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const action = payload && typeof payload === "object" ? payload.action : null;
+      const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
+      if (!room || !room.players[currentPlayer.userId]) {
+        return reply(ack, { ok: false, error: "You are not in that game." });
+      }
       try {
-        const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
-        if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
-        applyAction(room, currentPlayer.userId, action);
-        syncPriorityTimer(io, room);
-        reply(ack, { ok: true });
-        broadcastRoom(io, room);
+        await queueRoomMutation(room, async () => {
+          await persistMutation(room, () => applyAction(room, currentPlayer.userId, action));
+          syncPriorityTimer(io, room);
+          reply(ack, { ok: true });
+          broadcastRoom(io, room);
+        });
       } catch (error) {
-        reply(ack, { ok: false, error: error.message || "Could not apply that game action." });
+        replyToMutationError(error, ack, "Could not apply that game action.");
       }
     });
 
-    socket.on("game:undo-request", (payload = {}, ack) => {
+    socket.on("game:undo-request", async (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const actionCount = payload && typeof payload === "object" ? payload.actionCount : null;
       const expectedRevision = payload && typeof payload === "object" ? payload.expectedRevision : null;
       try {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
-        if (expectedRevision !== room.revision) throw new Error("The game changed. Preview the rewind again.");
-        requestUndo(room, currentPlayer.userId, actionCount);
-        syncPriorityTimer(io, room);
-        reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
-        broadcastRoom(io, room);
+        await queueRoomMutation(room, async () => {
+          if (expectedRevision !== room.revision) throw new Error("The game changed. Preview the rewind again.");
+          await persistMutation(room, () => requestUndo(room, currentPlayer.userId, actionCount));
+          syncPriorityTimer(io, room);
+          reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
+          broadcastRoom(io, room);
+        });
       } catch (error) {
-        reply(ack, { ok: false, error: error.message || "Could not request a rewind." });
+        replyToMutationError(error, ack, "Could not request a rewind.");
       }
     });
 
@@ -1795,71 +1958,89 @@ function attachMultiplayer(io) {
       }
     });
 
-    socket.on("game:undo-response", (payload = {}, ack) => {
+    socket.on("game:undo-response", async (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const accept = payload && typeof payload === "object" ? payload.accept : null;
       try {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
-        respondToUndo(room, currentPlayer.userId, accept);
-        syncPriorityTimer(io, room);
-        reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
-        broadcastRoom(io, room);
+        await queueRoomMutation(room, async () => {
+          await persistMutation(room, () => respondToUndo(room, currentPlayer.userId, accept));
+          syncPriorityTimer(io, room);
+          reply(ack, { ok: true, state: roomSummary(room, currentPlayer.userId) });
+          broadcastRoom(io, room);
+        });
       } catch (error) {
-        reply(ack, { ok: false, error: error.message || "Could not respond to the rewind request." });
+        replyToMutationError(error, ack, "Could not respond to the rewind request.");
       }
     });
 
-    socket.on("game:look", (payload = {}, ack) => {
+    socket.on("game:look", async (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const action = payload && typeof payload === "object" ? payload.action : null;
       try {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
-        const revision = room.revision;
         const count = payload && typeof payload === "object" ? payload.count : null;
-        const cards = peekLibrary(room, currentPlayer.userId, action, count);
-        if (room.revision !== revision) {
-          syncPriorityTimer(io, room);
-          broadcastRoom(io, room);
-        }
+        let cards;
+        await queueRoomMutation(room, async () => {
+          const revision = room.revision;
+          await persistMutation(room, () => {
+            cards = peekLibrary(room, currentPlayer.userId, action, count);
+          });
+          if (room.revision !== revision) {
+            syncPriorityTimer(io, room);
+            broadcastRoom(io, room);
+          }
+        });
         reply(ack, { ok: true, cards });
       } catch (error) {
-        reply(ack, { ok: false, error: error.message || "Could not look at the top card." });
+        replyToMutationError(error, ack, "Could not look at the top card.");
       }
     });
 
-    socket.on("game:search", (payload = {}, ack) => {
+    socket.on("game:search", async (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       try {
         const room = rooms.get(typeof code === "string" ? code.trim().toUpperCase() : "");
         if (!room || !room.players[currentPlayer.userId]) throw new Error("You are not in that game.");
-        const revision = room.revision;
-        const cards = searchLibrary(room, currentPlayer.userId);
-        if (room.revision !== revision) {
-          syncPriorityTimer(io, room);
-          broadcastRoom(io, room);
-        }
+        let cards;
+        await queueRoomMutation(room, async () => {
+          const revision = room.revision;
+          await persistMutation(room, () => {
+            cards = searchLibrary(room, currentPlayer.userId);
+          });
+          if (room.revision !== revision) {
+            syncPriorityTimer(io, room);
+            broadcastRoom(io, room);
+          }
+        });
         reply(ack, { ok: true, cards });
       } catch (error) {
-        reply(ack, { ok: false, error: error.message || "Could not search your library." });
+        replyToMutationError(error, ack, "Could not search your library.");
       }
     });
 
-    socket.on("room:leave", (payload = {}, ack) => {
+    socket.on("room:leave", async (payload = {}, ack) => {
       const code = payload && typeof payload === "object" ? payload.code : "";
       const roomCode = typeof code === "string" ? code.trim().toUpperCase() : "";
       const room = rooms.get(roomCode);
       if (!room || !room.players[currentPlayer.userId]) return reply(ack, { ok: true });
-      room.status = "closed";
-      clearPriorityTimer(room);
-      broadcastRoom(io, room);
-      for (const player of Object.values(room.players)) {
-        userRooms.delete(player.userId);
+      try {
+        await queueRoomMutation(room, async () => {
+          await MultiplayerGame.deleteOne({ code: room.code });
+          room.status = "closed";
+          clearPriorityTimer(room);
+          broadcastRoom(io, room);
+          for (const player of Object.values(room.players)) userRooms.delete(player.userId);
+          io.in(room.code).socketsLeave(room.code);
+          rooms.delete(room.code);
+          reply(ack, { ok: true });
+        });
+      } catch (error) {
+        logError("multiplayer.game_state_delete_failed", error, { roomCode: room.code });
+        reply(ack, { ok: false, error: "Could not close the game. Please try again." });
       }
-      io.in(room.code).socketsLeave(room.code);
-      rooms.delete(room.code);
-      reply(ack, { ok: true });
     });
 
     socket.on("disconnect", () => {
@@ -1880,6 +2061,9 @@ function attachMultiplayer(io) {
       clearPriorityTimer(room);
       for (const userId of Object.keys(room.players)) userRooms.delete(userId);
       rooms.delete(code);
+      MultiplayerGame.deleteOne({ code }).catch((error) => {
+        logError("multiplayer.expired_game_delete_failed", error, { roomCode: code });
+      });
     }
   }, 15 * 60 * 1000);
   cleanup.unref();
@@ -1892,6 +2076,9 @@ module.exports = {
   getUndoPreview,
   peekLibrary,
   publicState,
+  restoreActiveGames,
+  restorePersistedRoom,
+  persistedRoomData,
   searchLibrary,
   requestUndo,
   respondToUndo,

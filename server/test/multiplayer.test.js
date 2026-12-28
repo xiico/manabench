@@ -5,8 +5,10 @@ const {
   expirePriorityWindow,
   getUndoPreview,
   peekLibrary,
+  persistedRoomData,
   publicState,
   requestUndo,
+  restorePersistedRoom,
   respondToUndo,
   searchLibrary,
   startGame
@@ -511,7 +513,7 @@ test("remote rewind requests freeze actions and require opponent confirmation", 
   const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
   applyAction(room, activePlayerId, { type: "life", amount: 3 });
   applyAction(room, activePlayerId, { type: "life", amount: -1 });
-  assert.equal(publicState(room, activePlayerId).game.undo.available, 6);
+  assert.equal(publicState(room, activePlayerId).game.undo.available, 2);
 
   requestUndo(room, activePlayerId, 2);
   const pendingUndo = publicState(room, opponentId).game.undo.pending;
@@ -524,7 +526,54 @@ test("remote rewind requests freeze actions and require opponent confirmation", 
 
   assert.equal(room.game.players.find((player) => player.userId === activePlayerId).life, 20);
   assert.equal(room.pendingUndo, null);
-  assert.equal(publicState(room, activePlayerId).game.undo.available, 4);
+  assert.equal(publicState(room, activePlayerId).game.undo.available, 0);
+});
+
+test("rewind keeps five meaningful checkpoints and ignores routine priority passes", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  applyAction(room, activePlayerId, { type: "flow-advance" });
+  applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  applyAction(room, room.game.flow.priorityPlayerId, { type: "flow-pass-priority" });
+  assert.equal(publicState(room, activePlayerId).game.undo.available, 1);
+
+  for (let index = 0; index < 7; index += 1) {
+    applyAction(room, activePlayerId, { type: "life", amount: 1 });
+  }
+
+  assert.equal(publicState(room, activePlayerId).game.undo.available, 5);
+  assert.equal(getUndoPreview(room, activePlayerId, 5).players
+    .find((player) => player.isSelf).life, 22);
+});
+
+test("persisted game snapshots restore private state, history, and remaining priority time", () => {
+  const room = createRoom();
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
+
+  const activePlayerId = room.game.flow.activePlayerId;
+  applyAction(room, activePlayerId, { type: "flow-advance" });
+  applyAction(room, activePlayerId, { type: "flow-pass-priority" });
+  const stored = persistedRoomData(room);
+  const restored = restorePersistedRoom(stored);
+
+  assert.equal(stored.players.alpha.socketId, undefined);
+  assert.deepEqual(restored.game.cards, room.game.cards);
+  assert.deepEqual(restored.game.players.map((player) => player.library),
+    room.game.players.map((player) => player.library));
+  assert.equal(restored.game.flow.priorityPlayerId, room.game.flow.priorityPlayerId);
+  assert.ok(restored.game.flow.priorityDeadlineAt >= Date.now());
+  assert.equal(restored.gameHistory.length, room.gameHistory.length);
+  assert.equal(restored.players.alpha.deck.name, room.players.alpha.deck.name);
 });
 
 test("remote rewind previews show the selected historical board without revealing opponent hands", () => {
@@ -549,7 +598,11 @@ test("remote rewind previews show the selected historical board without revealin
 
 test("rejecting a rewind request leaves the game unchanged", () => {
   const room = createRoom();
-  startReadyGame(room);
+  startGame(room);
+  for (const userId of ["alpha", "bravo"]) {
+    applyAction(room, userId, { type: "opening-hand" });
+    applyAction(room, userId, { type: "keep-hand" });
+  }
   const activePlayerId = room.game.flow.activePlayerId;
   const opponentId = activePlayerId === "alpha" ? "bravo" : "alpha";
   applyAction(room, activePlayerId, { type: "life", amount: 2 });

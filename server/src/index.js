@@ -5,14 +5,13 @@ const http = require("node:http");
 const mongoose = require("mongoose");
 const { Server } = require("socket.io");
 const app = require("./app");
-const { attachMultiplayer } = require("./multiplayer");
+const { attachMultiplayer, restoreActiveGames } = require("./multiplayer");
 const { jwtSecret } = require("./middleware/requireAuth");
 const { logError } = require("./logger");
 
 const port = process.env.PORT || 3000;
 const server = http.createServer(app);
 const io = new Server(server);
-attachMultiplayer(io);
 const configuredMongoUri = process.env.MONGODB_URI?.trim();
 const mongoUri =
   configuredMongoUri ||
@@ -44,12 +43,14 @@ if (process.env.NODE_ENV === "production" && jwtSecret.length < 32) {
 
 mongoose
   .connect(mongoUri)
-  .then(() => {
+  .then(async () => {
+    await restoreActiveGames(io);
+    attachMultiplayer(io);
     server.listen(port, () => {
       console.log(`ManaBench server listening on port ${port}`);
     });
   })
   .catch((error) => {
-    logError("server.startup.database_connection_failed", error);
+    logError("server.startup.initialization_failed", error);
     process.exit(1);
   });
