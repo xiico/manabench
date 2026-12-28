@@ -182,6 +182,27 @@ function isBattleCard(card) {
   return /\bBattle\b/i.test(card.typeLine || "");
 }
 
+function isCreatureCard(card) {
+  return /\bCreature\b/i.test(card.typeLine || "");
+}
+
+function isSummoningSicknessCounter(counter) {
+  const kind = counter.kind || "standard";
+  const name = counter.name.toLowerCase();
+  return (kind === "custom" && ["sick", "summoning sickness"].includes(name)) ||
+    (kind === "keyword" && name === "sick");
+}
+
+function addSummoningSicknessCounter(card) {
+  if (!card.counters.some(isSummoningSicknessCounter)) {
+    card.counters.push({ name: "Sick", kind: "keyword" });
+  }
+}
+
+function removeSummoningSicknessCounter(card) {
+  card.counters = card.counters.filter((counter) => !isSummoningSicknessCounter(counter));
+}
+
 function initializeBattleDefense(card) {
   if (!isBattleCard(card) || card.counters.some((counter) => counter.name.toLowerCase() === "defense" &&
     (counter.kind || "standard") === "standard")) return;
@@ -236,6 +257,7 @@ function resetCardForZoneChange(card) {
 
 function moveLocalCardToZone(card, zone, previousZone = card.zone || "library") {
   const samePlayArea = isPlayArea(previousZone) && isPlayArea(zone);
+  const changedController = samePlayArea && previousZone.startsWith("opponent-") !== zone.startsWith("opponent-");
   const preserveFaceDown = card.faceDown && isConcealedZone(previousZone) && isConcealedZone(zone);
   const preserveBattleDefender = isBattleCard(card) &&
     ((isHandZone(previousZone) && zone === "stack") || (previousZone === "stack" && zone === "battlefield"))
@@ -251,6 +273,9 @@ function moveLocalCardToZone(card, zone, previousZone = card.zone || "library") 
   }
   if (zone === "library") delete card.zone;
   else card.zone = zone;
+  if (isCreatureCard(card) && isPlayArea(zone) && (!samePlayArea || changedController)) {
+    addSummoningSicknessCounter(card);
+  }
   if (isPlayArea(zone)) initializeBattleDefense(card);
 }
 
@@ -1302,6 +1327,7 @@ async function createToken(card) {
           zone: "battlefield",
           isToken: true
         };
+        if (isCreatureCard(tokenCard)) addSummoningSicknessCounter(tokenCard);
         initializeBattleDefense(tokenCard);
         cardsInZones.value.push(tokenCard);
       }
@@ -1702,6 +1728,7 @@ function displayedCounters(card) {
   return card.counters.filter((counter) =>
     counter.name.toLowerCase() !== "loyalty" &&
     !(counter.name.toLowerCase() === "defense" && (counter.kind || "standard") === "standard") &&
+    !(card.faceDown && isSummoningSicknessCounter(counter)) &&
     !isPowerToughnessCounter(counter)
   );
 }
@@ -1894,6 +1921,15 @@ function activateAbility(card) {
   ability.position = null;
   ability.stackOrder = ++nextStackOrder;
   cardsInZones.value.push(ability);
+}
+
+function resolveStackAbility(card) {
+  if (!card.isAbility || stackCards.value[stackCards.value.length - 1] !== card) return;
+  if (isLiveGame.value) {
+    submitLiveAction({ type: "resolve-ability", gameId: card.gameId });
+    return;
+  }
+  cardsInZones.value.splice(cardsInZones.value.indexOf(card), 1);
 }
 
 function attackTargetLabel(attacker) {
@@ -2659,9 +2695,14 @@ function changeCounter(card, counter, amount) {
     submitLiveAction({ type: "counter", gameId: card.gameId, name: counter.name, kind: counter.kind || "standard", amount });
     return;
   }
-  counter.count += amount;
-  if (counter.count <= 0 && counter.name.toLowerCase() !== "defense") {
-    card.counters = card.counters.filter((item) => item !== counter);
+  if (isSummoningSicknessCounter(counter)) {
+    if (amount < 0) removeSummoningSicknessCounter(card);
+    else addSummoningSicknessCounter(card);
+  } else {
+    counter.count += amount;
+    if (counter.count <= 0 && counter.name.toLowerCase() !== "defense") {
+      card.counters = card.counters.filter((item) => item !== counter);
+    }
   }
   delete damageDrafts.value[card.gameId];
   if (card.damageAssignment) {
@@ -2767,6 +2808,9 @@ function passLocalPriority() {
 function endLocalTurn() {
   if (stackCards.value.length) return;
   const activePlayerId = localFlow.value.activePlayerId === "local" ? "opponent" : "local";
+  for (const card of cardsInZones.value) {
+    if (isCreatureCard(card) && sideOfCard(card) === activePlayerId) removeSummoningSicknessCounter(card);
+  }
   localFlow.value = {
     activePlayerId,
     priorityPlayerId: null,
@@ -3109,7 +3153,7 @@ function setLocalFormat(nextFormat) {
                     </template>
                   </button>
                   <span v-if="isPlayArea(card.zone) && displayedCounters(card).length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                    <span v-for="counter in displayedCounters(card)" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                    <span v-for="counter in displayedCounters(card)" :key="`${counter.kind || 'standard'}-${counter.name}`" :class="{ 'summoning-sickness-counter': isSummoningSicknessCounter(counter) }">
                       {{ counter.name }}<template v-if="counter.kind !== 'keyword'"> · {{ counter.count }}</template>
                     </span>
                   </span>
@@ -3296,6 +3340,13 @@ function setLocalFormat(nextFormat) {
                 <option v-for="target in stackTargetOptions(card)" :key="target.id" :value="target.id">{{ target.label }}</option>
               </select>
               <span v-if="card.isAbility">Ability from {{ card.name.replace(/ - Ability$/, '') }}</span>
+              <button
+                v-if="card.isAbility && stackCards[stackCards.length - 1] === card"
+                class="tap-button"
+                type="button"
+                :disabled="isLiveGame && !canUseLiveGameActions"
+                @click="resolveStackAbility(card); closeCardActionMenu($event)"
+              >Resolve ability</button>
               <label v-if="!card.isAbility" :for="`stack-move-${card.gameId}`">Move to</label>
               <select
                 v-if="!card.isAbility"
@@ -3468,7 +3519,7 @@ function setLocalFormat(nextFormat) {
                   </template>
                 </button>
                 <span v-if="isPlayArea(card.zone) && displayedCounters(card).length && (!entry.groupId || card.gameId === entry.mainCard.gameId)" class="counter-chips">
-                  <span v-for="counter in displayedCounters(card)" :key="`${counter.kind || 'standard'}-${counter.name}`">
+                  <span v-for="counter in displayedCounters(card)" :key="`${counter.kind || 'standard'}-${counter.name}`" :class="{ 'summoning-sickness-counter': isSummoningSicknessCounter(counter) }">
                     {{ counter.name }}<template v-if="counter.kind !== 'keyword'"> · {{ counter.count }}</template>
                   </span>
                 </span>

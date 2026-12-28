@@ -324,6 +324,52 @@ test("passing priority resolves each spell in order and prevents phase or turn p
   assert.equal(room.game.cards.some((card) => card.zone === "stack"), false);
 });
 
+test("creatures show summoning sickness until their controller's next turn", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  room.game.flow.stepIndex = 3;
+
+  applyAction(room, "alpha", { type: "draw", count: 1 });
+  const creature = room.game.cards.find((card) => card.ownerId === "alpha" && card.zone === "hand");
+  applyAction(room, "alpha", { type: "move", gameId: creature.gameId, zone: "stack" });
+  applyAction(room, "alpha", { type: "flow-pass-priority" });
+  applyAction(room, "bravo", { type: "flow-pass-priority" });
+
+  const publicCreature = publicState(room, "bravo").game.cards.find((card) => card.gameId === creature.gameId);
+  assert.ok(creature.counters.some((counter) => counter.name === "Sick" && counter.kind === "keyword"));
+  assert.ok(publicCreature.counters.some((counter) => counter.name === "Sick" && counter.kind === "keyword"));
+  assert.equal(publicCreature.counters.find((counter) => counter.name === "Sick").count, undefined);
+
+  applyAction(room, "alpha", {
+    type: "counter",
+    gameId: creature.gameId,
+    name: "Sick",
+    kind: "keyword",
+    amount: -1
+  });
+  assert.equal(creature.counters.some((counter) => counter.name === "Sick"), false);
+  applyAction(room, "alpha", {
+    type: "counter",
+    gameId: creature.gameId,
+    name: "Sick",
+    kind: "keyword",
+    amount: 1
+  });
+
+  room.game.flow.stepIndex = 11;
+  room.game.flow.priorityPlayerId = null;
+  applyAction(room, "alpha", { type: "flow-end-turn" });
+  assert.ok(creature.counters.some((counter) => counter.name === "Sick"));
+
+  room.game.flow.stepIndex = 11;
+  room.game.flow.priorityPlayerId = null;
+  applyAction(room, "bravo", { type: "flow-end-turn" });
+  assert.equal(creature.counters.some((counter) => counter.name === "Sick"), false);
+});
+
 test("battlefield positions are validated, synchronized, and retained in combat", () => {
   const room = createRoom();
   startReadyGame(room);
@@ -1178,6 +1224,38 @@ test("oracle text can create a response-able ability stack item without moving i
   assert.equal(source.zone, "battlefield");
 });
 
+test("top activated ability can be resolved directly from the stack", () => {
+  const room = createRoom();
+  startReadyGame(room);
+  room.game.flow.started = true;
+  room.game.flow.activePlayerId = "alpha";
+  room.game.flow.priorityPlayerId = "alpha";
+  const source = room.game.cards.find((card) => card.ownerId === "alpha");
+  source.zone = "battlefield";
+  source.controllerId = "alpha";
+  source.oracleText = "{T}: Draw a card.";
+
+  applyAction(room, "alpha", { type: "activate-ability", gameId: source.gameId });
+  const firstAbility = room.game.cards.find((card) => card.isAbility);
+  applyAction(room, "alpha", { type: "activate-ability", gameId: source.gameId });
+  const secondAbility = room.game.cards.filter((card) => card.isAbility).at(-1);
+
+  assert.throws(() => applyAction(room, "alpha", {
+    type: "resolve-ability",
+    gameId: firstAbility.gameId
+  }), /Only the top ability/);
+  applyAction(room, "alpha", { type: "resolve-ability", gameId: secondAbility.gameId });
+
+  assert.equal(room.game.cards.includes(secondAbility), false);
+  assert.equal(room.game.cards.includes(firstAbility), true);
+  assert.equal(room.game.flow.priorityPlayerId, "alpha");
+  assert.equal(room.game.flow.priorityKind, "stack");
+  applyAction(room, "alpha", { type: "resolve-ability", gameId: firstAbility.gameId });
+  assert.equal(room.game.cards.includes(firstAbility), false);
+  assert.equal(source.zone, "battlefield");
+  assert.equal(room.game.flow.priorityKind, "phase");
+});
+
 test("Power and Toughness counters replace base stats in live combat", () => {
   const room = createRoom();
   startReadyGame(room);
@@ -1444,6 +1522,8 @@ test("players can create shared tokens that cease to exist when moved off the ba
   const tokens = room.game.cards.filter((card) => card.isToken);
   assert.equal(tokens.length, 2);
   assert.ok(tokens.every((card) => card.ownerId === "alpha" && card.zone === "battlefield"));
+  assert.ok(tokens.every((card) => card.counters.some((counter) =>
+    counter.name === "Sick" && counter.kind === "keyword")));
   assert.equal(publicState(room, "bravo").game.cards.filter((card) => card.isToken).length, 2);
 
   applyAction(room, "alpha", { type: "move", gameId: tokens[0].gameId, zone: "combat" });

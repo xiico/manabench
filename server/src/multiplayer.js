@@ -52,6 +52,27 @@ function isLandCard(card) {
   return /\bLand\b/i.test(card.typeLine || "");
 }
 
+function isCreatureCard(card) {
+  return /\bCreature\b/i.test(card.typeLine || "");
+}
+
+function isSummoningSicknessCounter(counter) {
+  const kind = counter.kind || "standard";
+  const name = counter.name.toLowerCase();
+  return (kind === "custom" && ["sick", "summoning sickness"].includes(name)) ||
+    (kind === "keyword" && name === "sick");
+}
+
+function addSummoningSicknessCounter(card) {
+  if (!card.counters.some(isSummoningSicknessCounter)) {
+    card.counters.push({ name: "Sick", kind: "keyword" });
+  }
+}
+
+function removeSummoningSicknessCounter(card) {
+  card.counters = card.counters.filter((counter) => !isSummoningSicknessCounter(counter));
+}
+
 function isEnchantment(card) {
   return /\bEnchantment\b/i.test(card.typeLine || "");
 }
@@ -643,6 +664,7 @@ function resetCardForZoneChange(card) {
 
 function moveGameCardToZone(card, zone) {
   const inPlayZone = (value) => ["battlefield", "combat"].includes(value);
+  const enteringPlayZone = !inPlayZone(card.zone) && inPlayZone(zone);
   const preserveFaceDown = card.faceDown && concealedZones.has(card.zone) && concealedZones.has(zone);
   const preserveBattleDefender = isBattleCard(card) &&
     ((card.zone === "hand" && zone === "stack") || (card.zone === "stack" && zone === "battlefield"))
@@ -655,6 +677,7 @@ function moveGameCardToZone(card, zone) {
     card.position = null;
   }
   card.zone = zone;
+  if (enteringPlayZone && isCreatureCard(card)) addSummoningSicknessCounter(card);
   if (inPlayZone(zone)) initializeBattleDefense(card);
 }
 
@@ -918,6 +941,11 @@ function applyAction(room, userId, action) {
       const nextPlayer = game.players[(activeIndex + 1) % game.players.length];
       game.flow.activePlayerId = nextPlayer.userId;
       game.flow.turnNumber += 1;
+      for (const card of game.cards) {
+        if (card.controllerId === nextPlayer.userId && isCreatureCard(card)) {
+          removeSummoningSicknessCounter(card);
+        }
+      }
       for (const playerState of game.players) playerState.cardsDrawnThisTurn = 0;
       setFlowStep(game, 0);
       resetCombatDamage(game);
@@ -1062,6 +1090,7 @@ function applyAction(room, userId, action) {
           faceIndex: 0,
           isToken: true
         };
+        if (isCreatureCard(tokenCard)) addSummoningSicknessCounter(tokenCard);
         initializeBattleDefense(tokenCard);
         game.cards.push(tokenCard);
       }
@@ -1127,6 +1156,7 @@ function applyAction(room, userId, action) {
       }
       for (const member of movingMembers) {
         const movedFromStack = member.zone === "stack";
+        const previousControllerId = member.controllerId;
         if (member.zone !== destination) clearCombatLinksForCard(game, member);
         if (movedFromStack && destination !== "stack" && destination !== "battlefield") member.stackTargetId = null;
         if (member.isToken && !["battlefield", "combat"].includes(destination)) {
@@ -1139,6 +1169,10 @@ function applyAction(room, userId, action) {
         member.controllerId = ["battlefield", "combat"].includes(destination)
           ? opponentId || (movedFromStack ? member.ownerId : userId)
           : member.ownerId;
+        if (isCreatureCard(member) && member.controllerId !== previousControllerId &&
+          ["battlefield", "combat"].includes(destination)) {
+          addSummoningSicknessCounter(member);
+        }
         const owner = playerState(room, member.ownerId);
         if (destination === "library") {
           if (!owner.library.includes(member.gameId)) owner.library.push(member.gameId);
@@ -1210,7 +1244,10 @@ function applyAction(room, userId, action) {
       const name = action.name;
       const counter = card.counters.find((item) => item.name.toLowerCase() === name.toLowerCase() && (item.kind || "standard") === kind);
       const isDefenseCounter = kind === "standard" && name.toLowerCase() === "defense";
-      if (counter) {
+      if (isSummoningSicknessCounter({ name, kind })) {
+        if (action.amount < 0) removeSummoningSicknessCounter(card);
+        else addSummoningSicknessCounter(card);
+      } else if (counter) {
         if (isDefenseCounter && counter.count + action.amount < 0) {
           throw new Error("Defense counters cannot be negative.");
         }
@@ -1318,6 +1355,21 @@ function applyAction(room, userId, action) {
       };
       game.cards.push(ability);
       beginStackPriority(game, userId);
+      break;
+    }
+    case "resolve-ability": {
+      const top = topStackCard(game);
+      if (!top?.isAbility || top.gameId !== action.gameId) {
+        throw new Error("Only the top ability on the stack can be resolved.");
+      }
+      removeGameCard(game, top);
+      const nextTop = topStackCard(game);
+      game.flow.stackPassCount = 0;
+      game.flow.priorityPlayerId = game.flow.activePlayerId;
+      game.flow.priorityKind = nextTop ? "stack" : "phase";
+      game.flow.priorityWindowDurationOverrideMs = null;
+      game.flow.priorityDeadlineAt = nextTop ? Date.now() + stackPriorityWindowMs : null;
+      game.flow.stackResolutionReadyId = null;
       break;
     }
     case "combat-block": {
